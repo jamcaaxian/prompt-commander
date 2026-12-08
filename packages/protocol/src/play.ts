@@ -55,10 +55,33 @@ export const bombSnapshot = z.discriminatedUnion("state", [
 ]);
 export type BombSnapshot = z.infer<typeof bombSnapshot>;
 
+/** 飞行中的子弹。dx、dz 是水平方向的单位向量，dy 是每水平飞 1 米升降多少米；speed 是米/秒。 */
+export const bulletSnapshot = z.object({
+    id: z.int(),
+    team: teamId,
+    weapon: weaponIdSchema,
+    ...point,
+    dx: z.number(),
+    dy: z.number(),
+    dz: z.number(),
+    speed: z.number()
+});
+export type BulletSnapshot = z.infer<typeof bulletSnapshot>;
+
 export const matchEvent = z.discriminatedUnion("type", [
     z.object({ type: z.literal("round-start"), round: z.int(), attackTeam: teamId }),
     z.object({ type: z.literal("live"), round: z.int() }),
-    z.object({ type: z.literal("shot"), from: z.string(), to: z.string(), hit: z.boolean() }),
+    /** 开了一枪，子弹出膛（子弹本身在快照的 bullets 里） */
+    z.object({ type: z.literal("shot"), from: z.string(), weapon: weaponIdSchema, bullet: z.int() }),
+    /** 子弹打中了人（victim）或者墙（victim 为 null） */
+    z.object({
+        type: z.literal("impact"),
+        bullet: z.int(),
+        by: z.string(),
+        victim: z.string().nullable(),
+        ...point,
+        headshot: z.boolean()
+    }),
     z.object({
         type: z.literal("kill"),
         killer: z.string(),
@@ -93,6 +116,8 @@ export const matchSnapshot = z.object({
     score: z.tuple([z.int(), z.int()]),
     attackTeam: teamId,
     agents: z.array(agentSnapshot),
+    /** 本方看得见的子弹（本方打出去的都在） */
+    bullets: z.array(bulletSnapshot),
     bomb: bombSnapshot
 });
 export type MatchSnapshot = z.infer<typeof matchSnapshot>;

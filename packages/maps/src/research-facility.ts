@@ -139,7 +139,27 @@ export const researchFacility: GameMap = {
         box(underground, "pillar", 6, 94, 64, 2, 2),
         box(underground, "barrels", 1, 74, 40, 2, 2),
         box(underground, "crate", 1.1, 74.5, 32, 2, 1),
-        box(underground, "crate", 1.1, 92.5, 32, 2, 1)
+        box(underground, "crate", 1.1, 92.5, 32, 2, 1),
+        // 12-08 试玩反馈：三路太开阔、对狙击枪太有利，每条路上加障碍物，中路各段中间加柱子方便架枪
+        // A大道：左右交错的掩体，中段的集装箱挡住从 A点一眼望到底的长视线
+        box(surface, "pillar", 3.2, 9, 80, 2, 2),
+        box(surface, "container", 2.6, 13, 70, 4, 4),
+        box(surface, "container", 2.6, 9.5, 61.5, 3, 3),
+        box(surface, "crate", 1.1, 15.5, 52, 3, 2),
+        // 中路：管廊三段和中庭各加柱子，A小道口一根
+        box(surface, "pillar", 3.2, 55, 84, 2, 2),
+        box(surface, "pillar", 3.2, 61, 77, 2, 2),
+        box(surface, "pillar", 3.2, 53, 70, 2, 2),
+        box(surface, "crate", 1.1, 59, 66.5, 2, 2),
+        box(surface, "pillar", 3.2, 46, 59, 2, 2),
+        box(surface, "pillar", 3.2, 63, 44, 2, 2),
+        box(surface, "pillar", 3.2, 46, 44.5, 2, 2),
+        box(surface, "pillar", 3.2, 37.5, 34, 2, 2),
+        // B：货运通道的矮箱子，B通道里再加两根柱子和一组矮箱子
+        box(surface, "crate", 1.1, 82, 95, 2, 2),
+        box(underground, "pillar", 6, 87.5, 47, 2, 2),
+        box(underground, "crate", 1.1, 95.5, 52, 2, 2),
+        box(underground, "pillar", 6, 87, 66, 2, 2)
     ],
     spots: [
         { id: "yard", name: "货场", level: surface, at: [58, 94] },

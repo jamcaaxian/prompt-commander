@@ -8,7 +8,6 @@ import type { Live } from "../lib/watch";
 
 const gap = 16;
 const header = 22;
-const shotFade = 140;
 
 type Palette = Record<
     "wall" | "floor" | "low" | "tall" | "slope" | "line" | "text" | "muted" | "attack" | "defend" | "bomb",
@@ -202,7 +201,6 @@ export function MatchMap({ map, live }: { map: GameMap; live: RefObject<Live> })
                 const { snapshot, agents } = state;
                 const onLevel = (y: number) => levelAt(map, y) === level.id;
                 const color = (team: number) => (team === snapshot.attackTeam ? palette.attack : palette.defend);
-                const byId = new Map(agents.map(a => [a.id, a]));
 
                 // 炸弹：掉在地上画菱形，安放后画爆炸范围
                 const bomb = snapshot.bomb;
@@ -227,22 +225,20 @@ export function MatchMap({ map, live }: { map: GameMap; live: RefObject<Live> })
                     ctx.fill();
                 }
 
-                // 枪线：最近 140 毫秒的，打中的亮一些
-                const shots = live.current.shots;
-                for (let i = shots.length - 1; i >= 0; i--) {
-                    const shot = shots[i];
-                    if (!shot || now - shot.at > shotFade) break;
-                    const from = byId.get(shot.from),
-                        to = byId.get(shot.to);
-                    if (!from || !to || !onLevel(from.y)) continue;
-                    ctx.globalAlpha = (1 - (now - shot.at) / shotFade) * (shot.hit ? 0.9 : 0.35);
-                    ctx.strokeStyle = color(from.team);
-                    ctx.lineWidth = 1;
+                // 子弹：从最新一张快照的位置按速度往前推（画面比快照晚一张），画成一小段亮线
+                const latest = live.current.frames.at(-1);
+                const ahead = latest ? (now - latest.at) / 1000 - 1 / snapshotRate : 0;
+                for (const b of snapshot.bullets) {
+                    if (!onLevel(b.y)) continue;
+                    const x = b.x + b.dx * b.speed * ahead,
+                        z = b.z + b.dz * b.speed * ahead;
+                    const tail = Math.min(3, b.speed * 0.04);
+                    ctx.strokeStyle = color(b.team);
+                    ctx.lineWidth = b.weapon === "sniper" ? 2.5 : 1.5;
                     ctx.beginPath();
-                    ctx.moveTo(px(from.x), py(from.z));
-                    ctx.lineTo(px(to.x), py(to.z));
+                    ctx.moveTo(px(x - b.dx * tail), py(z - b.dz * tail));
+                    ctx.lineTo(px(x), py(z));
                     ctx.stroke();
-                    ctx.globalAlpha = 1;
                 }
 
                 const r = Math.max(4, 0.5 * s);

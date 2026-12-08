@@ -1,8 +1,9 @@
-import { inRect, levelAt, type GameMap, type Side, type SiteId } from "@pc/maps";
+import { cellKind, inRect, levelAt, type GameMap, type Side, type SiteId } from "@pc/maps";
 import { createMover, flatDistance, type Mover, type Nav, type Vec3 } from "@pc/nav";
 import type {
     AgentSnapshot,
     BombSnapshot,
+    BulletSnapshot,
     MatchEvent,
     MatchSnapshot,
     Phase,
@@ -11,10 +12,12 @@ import type {
 } from "@pc/protocol";
 import { Rng } from "./rng";
 import {
+    aimChance,
+    aimSpread,
     dt,
     headshotChance,
     headshotMultiplier,
-    hitChance,
+    maxSight,
     rules,
     tickRate,
     tuning,
@@ -41,8 +44,9 @@ export type Agent = {
     level: number;
     /** 朝向：平面上的角度（弧度），0 朝东，π/2 朝南 */
     yaw: number;
-    /** 当前水平速度（米/秒） */
+    /** 当前水平速度（米/秒）和速度向量 */
     speed: number;
+    vel: { x: number; z: number };
     /** 正在走向的点 */
     goal: Vec3 | null;
     walking: boolean;
@@ -52,6 +56,8 @@ export type Agent = {
     cooldown: number;
     /** 这名队员的反应时间（秒），每回合重新抽 */
     reaction: number;
+    /** 打移动目标时的提前量（0 到 1：1 是按目标当前速度完全预判），每回合重新抽 */
+    lead: number;
     action: { kind: "plant" | "defuse"; left: number } | null;
     bomb: boolean;
     kills: number;
@@ -79,6 +85,24 @@ export type Bomb =
     | { state: "dropped"; pos: Vec3; level: number }
     | { state: "planted"; pos: Vec3; level: number; site: SiteId; left: number; defuser: string | null }
     | { state: "defused" | "exploded"; pos: Vec3; level: number; site: SiteId };
+
+/** 飞行中的子弹。伤害在出膛时定好（含爆头），打中时再按护甲折算。 */
+export type Bullet = {
+    readonly id: number;
+    readonly owner: string;
+    readonly team: TeamId;
+    readonly weapon: WeaponId;
+    readonly level: number;
+    pos: Vec3;
+    /** 水平方向的单位向量；dy 是每水平飞 1 米升降多少米 */
+    readonly dx: number;
+    readonly dy: number;
+    readonly dz: number;
+    readonly speed: number;
+    /** 还能飞多远（米） */
+    left: number;
+    readonly headshot: boolean;
+};
 
 /** 一方对某个敌人的了解：现在看不看得见、最后一次在哪。 */
 export type Sighting = { pos: Vec3; level: number; tick: number; visible: boolean };
@@ -121,6 +145,8 @@ export class Match {
     winner: TeamId | null = null;
     /** 这一帧发生的事，下一帧开始时清空 */
     events: MatchEvent[] = [];
+    /** 飞行中的子弹（机器人据此躲子弹） */
+    readonly bullets: Bullet[] = [];
     readonly rounds: RoundSummary[] = [];
     /** 卡住的次数和被挪回网格的次数（地图和寻路的报警线） */
     /** stuck：没人挡着却走不动（地图或寻路的问题）；teleports：因此被挪了位置；jams：被别人挡住、暂时走不动。 */
@@ -137,6 +163,7 @@ export class Match {
     /** 每个有目标的人最近 2 秒的起点；crowded 记这段时间里有没有人贴到 2 米以内。 */
     private readonly stuckWatch = new Map<string, { tick: number; from: Vec3; strikes: number; crowded: boolean }>();
     private roundStartedLive = 0;
+    private nextBullet = 1;
 
     constructor({ map, nav, seed, agents }: MatchOptions) {
         this.map = map;
@@ -157,12 +184,14 @@ export class Match {
             level: 0,
             yaw: 0,
             speed: 0,
+            vel: { x: 0, z: 0 },
             goal: null,
             walking: false,
             target: null,
             look: null,
             cooldown: 0,
             reaction: 0.25,
+            lead: 0.8,
             action: null,
             bomb: false,
             kills: 0,
@@ -239,11 +268,13 @@ export class Match {
             agent.pos = { x: p.x, y: p.y, z: p.z };
             agent.level = levelAt(this.map, p.y);
             agent.speed = Math.hypot(v.x, v.z);
+            agent.vel = { x: v.x, z: v.z };
             if (agent.target === null && agent.look === null && agent.speed > 0.5) {
                 this.turn(agent, Math.atan2(v.z, v.x));
             }
         }
         this.perceive();
+        this.flyBullets();
         this.shoot();
         this.actions();
         this.watchStuck();
@@ -269,6 +300,7 @@ export class Match {
         this.spotted.clear();
         this.shotBy.clear();
         this.stuckWatch.clear();
+        this.bullets.length = 0;
         for (const body of this.bodies.values()) this.mover.crowd.removeAgent(body);
         this.bodies.clear();
 
@@ -293,12 +325,14 @@ export class Match {
                     level: spawn.level,
                     yaw: bearing(pos, this.nav.at(spawn.level, [this.map.size[0] / 2, this.map.size[1] / 2])),
                     speed: 0,
+                    vel: { x: 0, z: 0 },
                     goal: null,
                     walking: false,
                     target: null,
                     look: null,
                     cooldown: 0,
                     reaction: this.rng.range(tuning.reaction[0], tuning.reaction[1]),
+                    lead: this.rng.range(0.55, 1),
                     action: null,
                     bomb: false
                 });
@@ -388,6 +422,7 @@ export class Match {
         if (this.score[winner] >= rules.roundsToWin) this.winner = winner;
         this.phase = "over";
         this.clock = rules.postRoundSeconds;
+        this.bullets.length = 0;
         for (const body of this.bodies.values()) body.resetMoveTarget();
     }
 
@@ -466,7 +501,7 @@ export class Match {
                     b = alive[j];
                 if (!a || !b || a.team === b.team || a.level !== b.level) continue;
                 const d = flatDistance(a.pos, b.pos);
-                if (d > tuning.sightRange) continue;
+                if (d > maxSight) continue;
                 const aLooks = this.notices(a, b, d),
                     bLooks = this.notices(b, a, d);
                 if (!aLooks && !bLooks) continue;
@@ -506,16 +541,17 @@ export class Match {
         return Math.round(a.reaction * factor * tickRate);
     }
 
+    /** 视野按手里的武器算：看多远、多宽；很近的时候四周都能察觉；挨了谁的枪 1 秒内也会发现他。 */
     private notices(a: Agent, b: Agent, distance: number): boolean {
         if (distance <= tuning.nearSense) return true;
-        if (angleDiff(a.yaw, bearing(a.pos, b.pos)) <= tuning.fovHalf) return true;
+        const weapon = weapons[a.weapon];
+        if (distance <= weapon.sight && angleDiff(a.yaw, bearing(a.pos, b.pos)) <= weapon.fovHalf) return true;
         const hit = this.shotBy.get(a.id);
         return hit !== undefined && hit.by === b.id && this.tick - hit.tick <= tickRate;
     }
 
-    /** 开火：所有人按这一帧开始时的状态同时开枪，再一起结算伤害，先后顺序不占便宜。 */
+    /** 开火：转向目标，冷却好了、反应过来了、瞄得差不多了就开一枪。伤害等子弹飞到了再算（flyBullets）。 */
     private shoot() {
-        const shots: { from: Agent; to: Agent; damage: number; headshot: boolean }[] = [];
         for (const a of this.agents) {
             if (!a.alive) continue;
             a.cooldown = Math.max(0, a.cooldown - dt);
@@ -538,21 +574,120 @@ export class Match {
                 continue;
             }
             a.cooldown = weapon.interval;
-            const cover = this.nav.grid.sight(a.level, [a.pos.x, a.pos.z], [t.pos.x, t.pos.z]).behindLowCover;
-            const hit = this.rng.chance(hitChance(weapon, distance, a.speed > 1.5, cover));
-            const headshot = hit && this.rng.chance(headshotChance(weapon));
-            let damage = hit ? weapon.damage * (headshot ? headshotMultiplier : 1) : 0;
-            if (t.armor) damage *= weapon.armorPenetration;
-            shots.push({ from: a, to: t, damage, headshot });
-            this.events.push({ type: "shot", from: a.id, to: t.id, hit });
+            this.fire(a, t, distance);
         }
-        for (const { from, to, damage, headshot } of shots) {
-            this.shotBy.set(to.id, { by: from.id, tick: this.tick });
-            this.hearShot(from);
-            if (!to.alive || damage <= 0) continue;
-            to.hp -= damage;
-            if (to.hp <= 0) this.kill(to, from, from.weapon, headshot);
+    }
+
+    /**
+     * 出膛一颗子弹：对着按目标当前速度预判的位置（乘上自己的提前量），再加上横向的瞄准误差。
+     * 目标在子弹飞行途中变向、急停或加速，预判就落空了，子弹擦身而过。
+     */
+    private fire(a: Agent, t: Agent, distance: number) {
+        const weapon = weapons[a.weapon];
+        const cover = this.nav.grid.sight(a.level, [a.pos.x, a.pos.z], [t.pos.x, t.pos.z]).behindLowCover;
+        const spread = aimSpread(aimChance(weapon, distance, a.speed > 1.5, cover));
+        const time = distance / weapon.bulletSpeed;
+        let x = t.pos.x + t.vel.x * time * a.lead,
+            z = t.pos.z + t.vel.z * time * a.lead;
+        const ax = x - a.pos.x,
+            az = z - a.pos.z;
+        const across = Math.max(0.01, Math.hypot(ax, az));
+        const miss = this.rng.normal() * spread;
+        x += (-az / across) * miss;
+        z += (ax / across) * miss;
+        const reach = Math.max(0.01, Math.hypot(x - a.pos.x, z - a.pos.z));
+        const dx = (x - a.pos.x) / reach,
+            dz = (z - a.pos.z) / reach;
+        const id = this.nextBullet++;
+        this.bullets.push({
+            id,
+            owner: a.id,
+            team: a.team,
+            weapon: a.weapon,
+            level: a.level,
+            pos: { x: a.pos.x + dx * tuning.muzzle, y: a.pos.y + tuning.chest, z: a.pos.z + dz * tuning.muzzle },
+            dx,
+            dy: (t.pos.y - a.pos.y) / reach,
+            dz,
+            speed: weapon.bulletSpeed,
+            left: weapon.range * tuning.bulletReach - tuning.muzzle,
+            headshot: this.rng.chance(headshotChance(weapon))
+        });
+        this.events.push({ type: "shot", from: a.id, weapon: a.weapon, bullet: id });
+        this.shotBy.set(t.id, { by: a.id, tick: this.tick });
+        this.hearShot(a);
+    }
+
+    /** 子弹往前飞一帧：先碰到墙（或高掩体）还是先碰到敌人，就停在那里结算；队友的子弹穿过自己人。 */
+    private flyBullets() {
+        const flying: Bullet[] = [];
+        for (const b of this.bullets) {
+            const step = Math.min(b.speed * dt, b.left);
+            const ex = b.dx * step,
+                ez = b.dz * step;
+            const wall = this.wallAlong(b.level, b.pos, ex, ez);
+            let end = wall;
+            let victim: Agent | null = null;
+            for (const e of this.agents) {
+                if (!e.alive || e.team === b.team || e.level !== b.level) continue;
+                const rx = e.pos.x - b.pos.x,
+                    rz = e.pos.z - b.pos.z;
+                const f = Math.max(0, Math.min(1, (rx * ex + rz * ez) / (step * step)));
+                if (f > end) continue;
+                if (Math.hypot(rx - ex * f, rz - ez * f) <= tuning.hitRadius) {
+                    end = f;
+                    victim = e;
+                }
+            }
+            const at = { x: b.pos.x + ex * end, y: b.pos.y + b.dy * step * end, z: b.pos.z + ez * end };
+            if (victim) {
+                this.hit(b, victim, at);
+                continue;
+            }
+            if (wall < 1) {
+                this.events.push({
+                    type: "impact",
+                    bullet: b.id,
+                    by: b.owner,
+                    victim: null,
+                    ...roundPos(at),
+                    headshot: false
+                });
+                continue;
+            }
+            b.pos = at;
+            b.left -= step;
+            if (b.left > 0.01) flying.push(b);
         }
+        this.bullets.splice(0, this.bullets.length, ...flying);
+    }
+
+    /** 沿着这一段飞行路线第一次碰到墙或高掩体的位置（0 到 1），没碰到是 1。 */
+    private wallAlong(level: number, from: Vec3, ex: number, ez: number): number {
+        const steps = Math.max(1, Math.ceil(Math.hypot(ex, ez) / 0.125));
+        for (let s = 1; s <= steps; s++) {
+            const f = s / steps;
+            const k = this.nav.grid.kind(level, from.x + ex * f, from.z + ez * f);
+            if (k === cellKind.solid || k === cellKind.tall) return (s - 1) / steps;
+        }
+        return 1;
+    }
+
+    private hit(b: Bullet, victim: Agent, at: Vec3) {
+        const weapon = weapons[b.weapon];
+        let damage = weapon.damage * (b.headshot ? headshotMultiplier : 1);
+        if (victim.armor) damage *= weapon.armorPenetration;
+        this.events.push({
+            type: "impact",
+            bullet: b.id,
+            by: b.owner,
+            victim: victim.id,
+            ...roundPos(at),
+            headshot: b.headshot
+        });
+        this.shotBy.set(victim.id, { by: b.owner, tick: this.tick });
+        victim.hp -= damage;
+        if (victim.hp <= 0) this.kill(victim, this.agent(b.owner) ?? null, b.weapon, b.headshot);
     }
 
     /** 枪声：一定距离内的敌人知道开枪的人大概在哪（不知道是谁时只记位置）。 */
@@ -575,6 +710,8 @@ export class Match {
         victim.action = null;
         victim.goal = null;
         victim.target = null;
+        victim.speed = 0;
+        victim.vel = { x: 0, z: 0 };
         const body = this.bodies.get(victim.id);
         if (body) this.mover.crowd.removeAgent(body);
         this.bodies.delete(victim.id);
@@ -744,8 +881,36 @@ export class Match {
             score: [this.score[0], this.score[1]],
             attackTeam: this.attackTeam,
             agents,
+            bullets: this.bulletsFor(team),
             bomb: this.bombFor(team)
         };
+    }
+
+    /** 本方打出去的子弹都给；敌人的子弹只给本方有人看得见的。 */
+    private bulletsFor(team?: TeamId): BulletSnapshot[] {
+        const viewers = team === undefined ? [] : this.agents.filter(a => a.alive && a.team === team);
+        return this.bullets
+            .filter(b => team === undefined || b.team === team || viewers.some(v => this.canSee(v, b.pos, b.level)))
+            .map(b => ({
+                id: b.id,
+                team: b.team,
+                weapon: b.weapon,
+                ...roundPos(b.pos),
+                dx: round3(b.dx),
+                dy: round3(b.dy),
+                dz: round3(b.dz),
+                speed: b.speed
+            }));
+    }
+
+    /** v 这一刻看不看得见 p 这个点：在视野的远近和角度以内（很近时四周都算），中间没有墙。 */
+    private canSee(v: Agent, p: Vec3, level: number): boolean {
+        if (v.level !== level) return false;
+        const d = flatDistance(v.pos, p);
+        const weapon = weapons[v.weapon];
+        if (d > weapon.sight) return false;
+        if (d > tuning.nearSense && angleDiff(v.yaw, bearing(v.pos, p)) > weapon.fovHalf) return false;
+        return this.nav.grid.sight(level, [v.pos.x, v.pos.z], [p.x, p.z]).clear;
     }
 
     private bombFor(team?: TeamId): BombSnapshot {
@@ -771,4 +936,5 @@ export class Match {
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
 const roundPos = (pos: Vec3) => ({ x: round2(pos.x), y: round2(pos.y), z: round2(pos.z) });

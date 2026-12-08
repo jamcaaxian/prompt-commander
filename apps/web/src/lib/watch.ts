@@ -5,7 +5,6 @@ import { openPlaySocket, readServerMessage, sendMessage } from "./play";
 
 export type Speed = 1 | 2 | 4;
 export type Frame = { at: number; snapshot: MatchSnapshot };
-export type Shot = { at: number; from: string; to: string; hit: boolean };
 export type Kill = Extract<MatchEvent, { type: "kill" }> & { key: number };
 export type RoundResult = Extract<MatchEvent, { type: "round-end" }>;
 
@@ -24,10 +23,9 @@ export type Watch =
       };
 
 /** 画面每一帧读的数据，不走 React 状态：最近几张快照（用来插值）和最近的枪线。 */
-export type Live = { frames: Frame[]; shots: Shot[] };
+export type Live = { frames: Frame[] };
 
 const keepKills = 8;
-const keepShots = 300;
 
 /**
  * 观战一局机器人对打（第 2 步的调试视图）。连上就开一局；restart 换个倍速从头再开。
@@ -35,7 +33,7 @@ const keepShots = 300;
  */
 export function useWatch(): { watch: Watch; live: RefObject<Live>; restart: (speed: Speed) => void } {
     const [watch, setWatch] = useState<Watch>({ status: "connecting" });
-    const live = useRef<Live>({ frames: [], shots: [] });
+    const live = useRef<Live>({ frames: [] });
     const socket = useRef<WebSocket | null>(null);
     const speed = useRef<Speed>(1);
     const killKey = useRef(0);
@@ -61,7 +59,7 @@ export function useWatch(): { watch: Watch; live: RefObject<Live>; restart: (spe
                         sendMessage(ws, { type: "watch", speed: speed.current });
                         break;
                     case "match-start":
-                        live.current = { frames: [], shots: [] };
+                        live.current = { frames: [] };
                         setWatch({
                             status: "watching",
                             map: m.map,
@@ -76,8 +74,6 @@ export function useWatch(): { watch: Watch; live: RefObject<Live>; restart: (spe
                     case "snapshot": {
                         const l = live.current;
                         l.frames = [...l.frames.slice(-2), { at: now, snapshot: m.snapshot }];
-                        const shots = m.events.flatMap(e => (e.type === "shot" ? [{ ...e, at: now }] : []));
-                        if (shots.length > 0) l.shots = [...l.shots, ...shots].slice(-keepShots);
                         const kills = m.events.flatMap(e =>
                             e.type === "kill" ? [{ ...e, key: killKey.current++ }] : []
                         );

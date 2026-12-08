@@ -38,12 +38,13 @@ describe("地下研究所", () => {
     it("视线：墙和高掩体挡住，矮掩体不挡但算躲在后面", () => {
         // 管廊里看不到 A大道（中间隔着墙）
         expect(grid.sight(0, [46, 70], [12, 70]).clear).toBe(false);
-        // A大道里一眼望到底
-        expect(grid.sight(0, [12, 90], [12, 46])).toEqual({ clear: true, behindLowCover: false });
+        // A大道中段的集装箱挡住从南头一眼望到出口的长视线，近处还是看得见
+        expect(grid.sight(0, [12, 90], [12, 46]).clear).toBe(false);
+        expect(grid.sight(0, [12, 90], [12, 76])).toEqual({ clear: true, behindLowCover: false });
         // 储罐挡视线
         expect(grid.sight(0, [16, 12], [16, 32]).clear).toBe(false);
-        // 躲在 A大道的箱子后面
-        expect(grid.sight(0, [12, 80], [8, 56])).toEqual({ clear: true, behindLowCover: true });
+        // 从 A大道出口往南看，人躲在出口南边的矮箱子后面
+        expect(grid.sight(0, [15, 42], [15.5, 54.5])).toEqual({ clear: true, behindLowCover: true });
     });
 
     it("斜面两头的高度接上上下两层", () => {

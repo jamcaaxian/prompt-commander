@@ -47,6 +47,13 @@ export class Rng {
         return this.next() < p;
     }
 
+    /** 标准正态分布（均值 0、标准差 1）。 */
+    normal(): number {
+        const u = 1 - this.next(),
+            v = this.next();
+        return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+    }
+
     pick<T>(items: readonly T[]): T {
         const item = items[this.int(items.length)];
         if (item === undefined) throw new Error("不能从空列表里随机挑");

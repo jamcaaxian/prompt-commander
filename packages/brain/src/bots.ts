@@ -1,10 +1,11 @@
-import { levelAt, type GameMap, type Hold, type Route, type Site, type SiteId, type Vec2 } from "@pc/maps";
+import { cellKind, levelAt, type GameMap, type Hold, type Route, type Site, type SiteId, type Vec2 } from "@pc/maps";
 import { flatDistance, type Vec3 } from "@pc/nav";
 import type { TeamId } from "@pc/protocol";
 import { rules, weapons, type Agent, type Intent, type Match, Rng } from "@pc/sim";
 
 // 机器人：行为层每帧跑（走路、转身、开火、下包拆包），战术层每 0.5 秒跑一次（定计划、集合、进点、回防）。
 // 机器人只看自己这一方知道的东西（Match.known / Match.sees），不偷看敌人的真实位置。
+// 交火时靠身法：走几步、停一下开枪、再换方向走；看见对面开枪、子弹朝自己飞来时按各自的身法水平闪开。
 
 type Mode =
     /** 沿路线走向集合点 */
@@ -36,12 +37,18 @@ type Mind = {
     route?: Route;
 };
 
+/** 交火中的走位：moving 时往 dir 那一侧横移到 to，停下时站定开枪；until 是这一段到第几帧。 */
+type Strafe = { moving: boolean; dir: 1 | -1; until: number; to: Vec3 | null };
+
 type AttackPlan = { site: SiteId; executing: boolean; firstStaged: number | null };
 type DefendPlan = { rotatedTo: SiteId | null };
 
 const thinkEvery = 15;
 /** 到某个点算“到了”的距离（米） */
 const arrive = 1.5;
+/** 交火时每次横移多远（米） */
+const strafeStep = 2.4;
+const seconds = (s: number) => Math.round(s * 30);
 
 const defendSetups: readonly (readonly string[])[] = [
     ["a-long", "a-short", "mid", "b-short", "b-tunnel"],
@@ -58,6 +65,11 @@ export class Bots {
     private readonly map: GameMap;
     private readonly rng: Rng;
     private readonly minds = new Map<string, Mind>();
+    private readonly strafes = new Map<string, Strafe>();
+    /** 每名机器人这一回合的身法：看到子弹飞来时闪开的概率 */
+    private readonly agility = new Map<string, number>();
+    /** 已经决定过躲不躲的子弹（每人每颗只判一次） */
+    private readonly judged = new Set<string>();
     private attack: AttackPlan = { site: "A", executing: false, firstStaged: null };
     private defend: DefendPlan = { rotatedTo: null };
     private plannedRound = 0;
@@ -128,6 +140,9 @@ export class Bots {
     private plan() {
         const m = this.match;
         this.minds.clear();
+        this.strafes.clear();
+        this.judged.clear();
+        for (const a of m.agents) this.agility.set(a.id, this.rng.range(0.5, 1));
         const site: SiteId = this.rng.chance(0.5) ? "A" : "B";
         this.attack = { site, executing: false, firstStaged: null };
         this.defend = { rotatedTo: null };
@@ -193,17 +208,18 @@ export class Bots {
                 const eta = flatDistance(d.pos, at) / 4.5 + (d.kit ? rules.defuseKitSeconds : rules.defuseSeconds);
                 if (!d.action && bomb.left + 0.5 < eta) retreat(d);
             }
-            attackers.forEach((a, i) => {
+            const taken: Vec3[] = [];
+            for (const a of attackers) {
                 const mind = this.minds.get(a.id);
-                if (mind?.mode === "post-plant" || mind?.mode === "retreat") return;
-                const angle = (i / Math.max(1, attackers.length)) * Math.PI * 2 + this.rng.range(-0.4, 0.4);
-                const stand = this.snapNear(
-                    { x: at.x + Math.cos(angle) * 6, y: at.y, z: at.z + Math.sin(angle) * 6 },
-                    at
-                );
+                if (mind?.mode === "post-plant" || mind?.mode === "retreat") {
+                    if (mind.path[0]) taken.push(mind.path[0]);
+                    continue;
+                }
+                const stand = this.postPlantSpot(at, a.pos, taken);
+                taken.push(stand);
                 const watch = this.nearestSpot(planted.entries.defend, stand);
                 this.minds.set(a.id, { mode: "post-plant", path: [stand], index: 0, watch });
-            });
+            }
             for (const d of defenders) {
                 const mode = this.minds.get(d.id)?.mode;
                 if (mode !== "retake" && mode !== "retreat") {
@@ -313,7 +329,8 @@ export class Bots {
             return { plant: false, defuse: false, move: null, shoot: closest.id };
         }
 
-        if (closest) return { shoot: closest.id, move: null, look: null };
+        if (closest) return { shoot: closest.id, move: this.fight(a, closest), look: null };
+        this.strafes.delete(a.id);
 
         const intent: Intent = { shoot: null, walk: false };
         if (!mind) return { ...intent, move: null };
@@ -363,6 +380,126 @@ export class Bots {
                 break;
         }
         return intent;
+    }
+
+    /**
+     * 交火中的走位，返回这一帧要走向的点（null 是站定）。
+     * 先站定开第一枪，然后横移一小段、停下开几枪、再横移（多半换方向），对面不好预判；
+     * 狙击枪移动打不准，停得久、走得短。看见对面开枪、子弹会擦着自己飞过时，按身法水平立刻闪开。
+     */
+    private fight(a: Agent, enemy: Agent): Vec3 | null {
+        const m = this.match;
+        const sniper = a.weapon === "sniper";
+        let s = this.strafes.get(a.id);
+        if (!s) {
+            // 跑动中撞见敌人：先横着闪出去，别在对方枪口下急停；本来就站着的先站定开枪
+            const moving = a.speed > 1.5;
+            const length = moving ? this.rng.range(0.25, 0.4) : this.rng.range(0.2, 0.4);
+            s = { moving, dir: this.rng.chance(0.5) ? 1 : -1, until: m.tick + seconds(length), to: null };
+            this.strafes.set(a.id, s);
+        }
+        const dodge = this.incoming(a);
+        if (dodge !== null) {
+            s.moving = true;
+            s.dir = dodge;
+            s.until = m.tick + seconds(this.rng.range(0.3, 0.45));
+            s.to = null;
+        } else if (m.tick >= s.until) {
+            s.moving = !s.moving;
+            const length =
+                s.moving ?
+                    this.rng.range(0.3, 0.6) * (sniper ? 0.7 : 1)
+                :   this.rng.range(0.2, 0.45) * (sniper ? 2.5 : 1);
+            s.until = m.tick + seconds(length);
+            if (s.moving && this.rng.chance(0.65)) s.dir = s.dir === 1 ? -1 : 1;
+            s.to = null;
+        }
+        if (!s.moving) return null;
+        if (!s.to) {
+            s.to = this.strafeSpot(a, enemy.pos, s.dir);
+            if (!s.to) {
+                s.dir = s.dir === 1 ? -1 : 1;
+                s.to = this.strafeSpot(a, enemy.pos, s.dir);
+            }
+        }
+        return s.to;
+    }
+
+    /**
+     * 有没有看得见的敌人刚打出、会擦着自己飞过的子弹（0.12 到 0.8 秒后到）。
+     * 每颗子弹只判一次要不要躲（概率是自己的身法）；要躲就返回往哪一侧闪（垂直于子弹的方向）。
+     */
+    private incoming(a: Agent): 1 | -1 | null {
+        const m = this.match;
+        for (const b of m.bullets) {
+            if (b.team === a.team || b.level !== a.level || !m.sees(a.id, b.owner)) continue;
+            const key = `${a.id}:${b.id}`;
+            if (this.judged.has(key)) continue;
+            const rx = a.pos.x - b.pos.x,
+                rz = a.pos.z - b.pos.z;
+            const along = rx * b.dx + rz * b.dz;
+            const time = along / b.speed;
+            if (time < 0.12 || time > 0.8) continue;
+            const side = b.dx * rz - b.dz * rx;
+            if (Math.abs(side) > 1.2) continue;
+            this.judged.add(key);
+            if (!this.rng.chance(this.agility.get(a.id) ?? 0.5)) continue;
+            // 往离子弹线更远的那一侧闪
+            return side >= 0 ? -1 : 1;
+        }
+        return null;
+    }
+
+    /** 垂直于“自己到敌人”这条线、往 dir 一侧横移一步的点；走不过去（墙、掉到别的层）就是 null。 */
+    private strafeSpot(a: Agent, toward: Vec3, dir: 1 | -1): Vec3 | null {
+        const dx = toward.x - a.pos.x,
+            dz = toward.z - a.pos.z;
+        const length = Math.max(0.01, Math.hypot(dx, dz));
+        const want = {
+            x: a.pos.x + (-dz / length) * dir * strafeStep,
+            y: a.pos.y,
+            z: a.pos.z + (dx / length) * dir * strafeStep
+        };
+        const to = this.snapNear(want, a.pos);
+        return flatDistance(to, a.pos) > 1 ? to : null;
+    }
+
+    /**
+     * 守包的站位：炸弹周围 5 到 10 米、看得见炸弹（能阻止拆包）、贴着掩体（墙、柱子、箱子）的点，
+     * 队友之间隔开 3 米以上，离自己近的优先。找不到就站在炸弹旁边 6 米的空地上。
+     */
+    private postPlantSpot(bomb: Vec3, from: Vec3, taken: readonly Vec3[]): Vec3 {
+        const grid = this.match.nav.grid;
+        const level = levelAt(this.map, bomb.y);
+        let best: Vec3 | null = null,
+            bestScore = -Infinity;
+        for (let k = 0; k < 24; k++) {
+            const angle = (k / 24) * Math.PI * 2;
+            for (const r of [5, 7, 9]) {
+                const p = this.snapNear(
+                    { x: bomb.x + Math.cos(angle) * r, y: bomb.y, z: bomb.z + Math.sin(angle) * r },
+                    bomb
+                );
+                if (flatDistance(p, bomb) < 4 || taken.some(t => flatDistance(t, p) < 3)) continue;
+                if (!grid.sight(level, [p.x, p.z], [bomb.x, bomb.z]).clear) continue;
+                let cover = 0;
+                for (let j = 0; j < 8; j++) {
+                    const c = grid.kind(
+                        level,
+                        p.x + Math.cos((j / 8) * Math.PI * 2) * 1.2,
+                        p.z + Math.sin((j / 8) * Math.PI * 2) * 1.2
+                    );
+                    if (c === cellKind.solid || c === cellKind.tall) cover = Math.max(cover, 2);
+                    else if (c === cellKind.low) cover = Math.max(cover, 1);
+                }
+                const score = cover * 6 - flatDistance(p, from) * 0.3 + this.rng.range(0, 1);
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = p;
+                }
+            }
+        }
+        return best ?? this.snapNear({ x: bomb.x + 6, y: bomb.y, z: bomb.z }, bomb);
     }
 
     /** 最近 2 秒己方知道的、同一层 30 米内的敌人位置：边走边预瞄。 */

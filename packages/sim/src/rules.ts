@@ -38,7 +38,7 @@ export const rules = {
 
 export type Rules = typeof rules;
 
-/** 队员的移动、视野和反应。 */
+/** 队员的移动、视野和反应。视野看多远、多宽跟着手里的武器走（Weapon.sight / fovHalf）。 */
 export const tuning = {
     runSpeed: 4.5,
     walkSpeed: 2.2,
@@ -46,20 +46,26 @@ export const tuning = {
     turnRate: 9,
     /** 枪口和目标方向差多少以内才开火（弧度） */
     aimTolerance: (8 * Math.PI) / 180,
-    /** 视野半角（弧度）和最远距离（米） */
-    fovHalf: (55 * Math.PI) / 180,
-    sightRange: 60,
     /** 这么近（米）时视野外也能察觉 */
     nearSense: 3.5,
     /** 刚看到敌人到能开第一枪的反应时间（秒），每人每回合在这个范围里随机 */
     reaction: [0.18, 0.32] as const,
     /** 站定架着枪、敌人正好出现在准星附近（这个角度以内，弧度）时反应快一些 */
     preAim: (20 * Math.PI) / 180,
-    holdingReaction: 0.6,
-    /** 跑动中发现敌人时反应慢一些 */
-    movingReaction: 1.3,
+    /** 架着枪时反应时间乘多少：1 是不加成（子弹有飞行时间，先开枪的不一定赢，架枪不再额外占便宜） */
+    holdingReaction: 1,
+    /** 跑动中撞见敌人时反应时间乘多少：小于 1 是主动拉出来的一方先手，进攻方才打得进点 */
+    movingReaction: 0.7,
     /** 枪声能传多远（米） */
-    hearRange: 35
+    hearRange: 35,
+    /** 身体的命中半径（米）：子弹从离身体中心这么近的地方飞过就算打中 */
+    hitRadius: 0.45,
+    /** 子弹飞出射程的多少倍以后消失 */
+    bulletReach: 1.3,
+    /** 子弹从离身体中心多远的地方出膛（米） */
+    muzzle: 0.5,
+    /** 子弹离地多高（米），只给画面用 */
+    chest: 1.3
 } as const;
 
 export type WeaponId = "pistol" | "smg" | "rifle" | "sniper";
@@ -70,24 +76,35 @@ export type Weapon = {
     damage: number;
     /** 两枪之间的间隔（秒） */
     interval: number;
-    /** 站定、近距离时每枪的命中率 */
+    /** 站定、近距离打站着不动的目标时每枪的命中率（打移动的目标靠预判，见 aimSpread） */
     accuracy: number;
     /** 有效射程（米）：越远越不准，超过射程不开火 */
     range: number;
+    /** 视野：最远看多远（米）、左右各多大角度（弧度）。狙击枪看得远但窄，冲锋枪近而宽 */
+    sight: number;
+    fovHalf: number;
+    /** 子弹的飞行速度（米/秒）。子弹有飞行时间，移动中的目标能靠走位躲开；狙击枪最慢 */
+    bulletSpeed: number;
     /** 打在护甲上保留的伤害比例 */
     armorPenetration: number;
     /** 拿着它跑步的速度（米/秒） */
     speed: number;
 };
 
+const deg = (d: number) => (d * Math.PI) / 180;
+
+// 视野和射程按画面定：镜头跟着武器拉远拉近，交火的双方基本都在画面里，不会频繁出现画面外击杀。
 export const weapons: Readonly<Record<WeaponId, Weapon>> = {
     pistol: {
         name: "手枪",
         price: 0,
         damage: 30,
         interval: 0.2,
-        accuracy: 0.5,
-        range: 40,
+        accuracy: 0.75,
+        range: 24,
+        sight: 26,
+        fovHalf: deg(60),
+        bulletSpeed: 65,
         armorPenetration: 0.5,
         speed: 4.5
     },
@@ -96,8 +113,11 @@ export const weapons: Readonly<Record<WeaponId, Weapon>> = {
         price: 1250,
         damage: 26,
         interval: 0.085,
-        accuracy: 0.45,
-        range: 35,
+        accuracy: 0.65,
+        range: 22,
+        sight: 24,
+        fovHalf: deg(65),
+        bulletSpeed: 75,
         armorPenetration: 0.6,
         speed: 4.5
     },
@@ -106,8 +126,11 @@ export const weapons: Readonly<Record<WeaponId, Weapon>> = {
         price: 2900,
         damage: 34,
         interval: 0.1,
-        accuracy: 0.6,
-        range: 60,
+        accuracy: 0.85,
+        range: 30,
+        sight: 32,
+        fovHalf: deg(55),
+        bulletSpeed: 85,
         armorPenetration: 0.78,
         speed: 4.3
     },
@@ -116,23 +139,46 @@ export const weapons: Readonly<Record<WeaponId, Weapon>> = {
         price: 4750,
         damage: 115,
         interval: 1.45,
-        accuracy: 0.88,
-        range: 90,
+        accuracy: 0.95,
+        range: 42,
+        sight: 44,
+        fovHalf: deg(40),
+        bulletSpeed: 50,
         armorPenetration: 0.95,
         speed: 4.0
     }
 };
 
+/** 所有武器里最远的视野（米）。 */
+export const maxSight = Math.max(...Object.values(weapons).map(w => w.sight));
+
 export const headshotMultiplier = 4;
 
 /**
- * 一枪打中的概率：站定近距离时是武器的命中率，越远越低；跑动中开枪、目标躲在矮掩体后面都会更难打中。
+ * 打站着不动的目标时一枪命中的概率：站定近距离时是武器的命中率，越远越低；跑动中开枪、目标躲在矮掩体后面都更低。
+ * 移动的目标另算：子弹要飞一会儿，瞄的是按目标当前速度预判的位置，目标变向、急停就能躲开（见 aimSpread）。
  */
-export function hitChance(weapon: Weapon, distance: number, moving: boolean, behindLowCover: boolean): number {
-    let p = weapon.accuracy * Math.max(0.25, 1 - 0.6 * (distance / weapon.range));
-    if (moving) p *= weapon === weapons.sniper ? 0.2 : 0.6;
+export function aimChance(weapon: Weapon, distance: number, moving: boolean, behindLowCover: boolean): number {
+    let p = weapon.accuracy * Math.max(0.25, 1 - 0.4 * (distance / weapon.range));
+    if (moving) p *= weapon === weapons.sniper ? 0.2 : 0.75;
     if (behindLowCover) p *= 0.55;
     return Math.min(0.95, Math.max(0.03, p));
+}
+
+/**
+ * 瞄准的横向误差（米，正态分布的标准差）：误差落在身体半径以内就打中，
+ * 所以站着不动的目标正好有 aimChance 的概率被打中。
+ */
+export function aimSpread(chance: number): number {
+    return tuning.hitRadius / (Math.SQRT2 * erfInverse(chance));
+}
+
+/** 误差函数的反函数（Winitzki 近似，误差千分之几，够用）。 */
+function erfInverse(x: number): number {
+    const a = 0.147;
+    const ln = Math.log(1 - x * x);
+    const b = 2 / (Math.PI * a) + ln / 2;
+    return Math.sign(x) * Math.sqrt(Math.sqrt(b * b - ln / a) - b);
 }
 
 /** 打中后爆头的概率：越准的枪越容易爆头。 */

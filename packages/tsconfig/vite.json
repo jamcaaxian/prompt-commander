@@ -1,0 +1,1 @@
+{ "extends": "./react.json", "compilerOptions": { "types": ["vite/client"] } }

@@ -1,0 +1,24 @@
+# 本机开发用的数据库和缓存：pnpm dev:infra 启动。端口避开别的项目常用的 5432、6379。镜像取自 AWS 公共仓库里的 Docker 官方镜像副本。
+services:
+    postgres:
+        image: public.ecr.aws/docker/library/postgres:17
+        environment:
+            POSTGRES_PASSWORD: dev
+            POSTGRES_DB: prompt_commander
+        ports: ["127.0.0.1:5434:5432"]
+        volumes: [postgres:/var/lib/postgresql/data]
+        healthcheck:
+            test: ["CMD", "pg_isready", "-U", "postgres"]
+            interval: 2s
+            retries: 15
+
+    redis:
+        image: public.ecr.aws/docker/library/redis:8-alpine
+        ports: ["127.0.0.1:6381:6379"]
+        healthcheck:
+            test: ["CMD", "redis-cli", "ping"]
+            interval: 2s
+            retries: 15
+
+volumes:
+    postgres:

@@ -1,0 +1,10 @@
+{
+    "$schema": "https://turborepo.dev/schema.json",
+    "tasks": {
+        "topo": { "dependsOn": ["^topo"] },
+        "build": { "dependsOn": ["^build"], "inputs": ["$TURBO_DEFAULT$", ".env*"], "outputs": ["dist/**"] },
+        "typecheck": { "dependsOn": ["topo"] },
+        "test": { "dependsOn": ["topo"], "passThroughEnv": ["DOCKER_HOST", "TESTCONTAINERS_*"] },
+        "dev": { "cache": false, "persistent": true }
+    }
+}

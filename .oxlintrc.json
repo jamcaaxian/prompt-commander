@@ -1,0 +1,22 @@
+{
+    "$schema": "./node_modules/oxlint/configuration_schema.json",
+    "plugins": ["eslint", "typescript", "unicorn", "oxc", "import", "react", "jsx-a11y", "promise", "vitest"],
+    "categories": { "correctness": "error", "suspicious": "error" },
+    "env": { "browser": true, "node": true, "es2024": true },
+    "rules": {
+        "typescript/no-floating-promises": "error",
+        "typescript/no-misused-promises": "error",
+        "typescript/await-thenable": "error",
+        "import/no-unassigned-import": ["error", { "allow": ["**/*.css", "@fontsource-variable/*"] }],
+        "react/react-in-jsx-scope": "off",
+        "vitest/no-standalone-expect": "off"
+    },
+    "options": { "denyWarnings": true },
+    "ignorePatterns": ["**/routeTree.gen.ts"],
+    "overrides": [
+        {
+            "files": ["packages/ui/src/components/**"],
+            "rules": { "jsx-a11y/label-has-associated-control": "off", "jsx-a11y/prefer-tag-over-role": "off" }
+        }
+    ]
+}

@@ -1,0 +1,4 @@
+# .gitignore 里的目录（node_modules、dist、coverage、.turbo）Prettier 已经跳过
+pnpm-lock.yaml
+apps/*/src/routeTree.gen.ts
+packages/db/drizzle/meta/

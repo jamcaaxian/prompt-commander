@@ -1,0 +1,27 @@
+{
+    "name": "@pc/brain",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "exports": {
+        ".": "./src/index.ts"
+    },
+    "scripts": {
+        "typecheck": "tsc --noEmit",
+        "test": "vitest run",
+        "bots": "tsx src/cli.ts"
+    },
+    "dependencies": {
+        "@pc/maps": "workspace:*",
+        "@pc/nav": "workspace:*",
+        "@pc/protocol": "workspace:*",
+        "@pc/sim": "workspace:*"
+    },
+    "devDependencies": {
+        "@pc/tsconfig": "workspace:*",
+        "@types/node": "catalog:",
+        "tsx": "catalog:",
+        "typescript": "catalog:",
+        "vitest": "catalog:"
+    }
+}

@@ -1,0 +1,23 @@
+{
+    "name": "@pc/sim",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "exports": {
+        ".": "./src/index.ts"
+    },
+    "scripts": {
+        "typecheck": "tsc --noEmit",
+        "test": "vitest run"
+    },
+    "dependencies": {
+        "@pc/maps": "workspace:*",
+        "@pc/nav": "workspace:*",
+        "@pc/protocol": "workspace:*"
+    },
+    "devDependencies": {
+        "@pc/tsconfig": "workspace:*",
+        "typescript": "catalog:",
+        "vitest": "catalog:"
+    }
+}

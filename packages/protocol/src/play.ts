@@ -16,3 +16,93 @@ export type ServerMessage = z.infer<typeof serverMessage>;
 
 export const clientMessage = z.discriminatedUnion("type", [z.object({ type: z.literal("ping"), t: z.number() })]);
 export type ClientMessage = z.infer<typeof clientMessage>;
+
+// —— 对局里的数据：模拟（packages/sim）按这些类型产出，对局服务按队伍过滤后发给浏览器 ——
+
+export const teamId = z.union([z.literal(0), z.literal(1)]);
+export type TeamId = z.infer<typeof teamId>;
+export const sides = ["attack", "defend"] as const;
+export const sideSchema = z.enum(sides);
+export const siteIdSchema = z.enum(["A", "B"]);
+export const weaponIds = ["pistol", "smg", "rifle", "sniper"] as const;
+export const weaponIdSchema = z.enum(weaponIds);
+/** 回合阶段：购买、进行中、炸弹已安放、回合结束（结算几秒）、整局结束。 */
+export const phases = ["buy", "live", "planted", "over", "done"] as const;
+export const phaseSchema = z.enum(phases);
+export type Phase = z.infer<typeof phaseSchema>;
+export const roundEndReasons = ["eliminated", "time", "exploded", "defused"] as const;
+export const roundEndReasonSchema = z.enum(roundEndReasons);
+export type RoundEndReason = z.infer<typeof roundEndReasonSchema>;
+
+const point = { x: z.number(), y: z.number(), z: z.number() };
+
+export const agentSnapshot = z.object({
+    id: z.string(),
+    name: z.string(),
+    team: teamId,
+    alive: z.boolean(),
+    hp: z.number(),
+    armor: z.boolean(),
+    weapon: weaponIdSchema,
+    ...point,
+    yaw: z.number(),
+    /** 敌人：这一刻有没有被我方看到（看不到的活着的敌人根本不发） */
+    seen: z.boolean(),
+    /** 以下只发给自己队伍 */
+    money: z.number().optional(),
+    kit: z.boolean().optional(),
+    bomb: z.boolean().optional(),
+    action: z.enum(["plant", "defuse"]).nullable().optional()
+});
+export type AgentSnapshot = z.infer<typeof agentSnapshot>;
+
+export const bombSnapshot = z.discriminatedUnion("state", [
+    z.object({ state: z.literal("unknown") }),
+    z.object({ state: z.literal("carried"), carrier: z.string() }),
+    z.object({ state: z.literal("dropped"), ...point }),
+    z.object({ state: z.literal("planted"), ...point, site: siteIdSchema, left: z.number(), defusing: z.boolean() }),
+    z.object({ state: z.enum(["defused", "exploded"]), ...point, site: siteIdSchema })
+]);
+export type BombSnapshot = z.infer<typeof bombSnapshot>;
+
+export const matchEvent = z.discriminatedUnion("type", [
+    z.object({ type: z.literal("round-start"), round: z.int(), attackTeam: teamId }),
+    z.object({ type: z.literal("live"), round: z.int() }),
+    z.object({ type: z.literal("shot"), from: z.string(), to: z.string(), hit: z.boolean() }),
+    z.object({
+        type: z.literal("kill"),
+        killer: z.string(),
+        victim: z.string(),
+        weapon: z.union([weaponIdSchema, z.literal("bomb")]),
+        headshot: z.boolean()
+    }),
+    z.object({ type: z.literal("bomb-dropped"), by: z.string() }),
+    z.object({ type: z.literal("bomb-picked"), by: z.string() }),
+    z.object({ type: z.literal("planted"), by: z.string(), site: siteIdSchema }),
+    z.object({ type: z.literal("defused"), by: z.string() }),
+    z.object({ type: z.literal("exploded"), site: siteIdSchema }),
+    z.object({
+        type: z.literal("round-end"),
+        round: z.int(),
+        winner: teamId,
+        side: sideSchema,
+        reason: roundEndReasonSchema
+    }),
+    z.object({ type: z.literal("half-time") }),
+    z.object({ type: z.literal("match-end"), winner: teamId }),
+    z.object({ type: z.literal("stuck"), agent: z.string(), teleported: z.boolean(), place: z.string().nullable() })
+]);
+export type MatchEvent = z.infer<typeof matchEvent>;
+
+export const matchSnapshot = z.object({
+    tick: z.int(),
+    round: z.int(),
+    phase: phaseSchema,
+    /** 当前阶段还剩几秒（炸弹安放后是炸弹的倒计时） */
+    clock: z.number(),
+    score: z.tuple([z.int(), z.int()]),
+    attackTeam: teamId,
+    agents: z.array(agentSnapshot),
+    bomb: bombSnapshot
+});
+export type MatchSnapshot = z.infer<typeof matchSnapshot>;

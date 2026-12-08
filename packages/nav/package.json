@@ -1,0 +1,22 @@
+{
+    "name": "@pc/nav",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "exports": {
+        ".": "./src/index.ts"
+    },
+    "scripts": {
+        "typecheck": "tsc --noEmit",
+        "test": "vitest run"
+    },
+    "dependencies": {
+        "@pc/maps": "workspace:*",
+        "recast-navigation": "catalog:"
+    },
+    "devDependencies": {
+        "@pc/tsconfig": "workspace:*",
+        "typescript": "catalog:",
+        "vitest": "catalog:"
+    }
+}

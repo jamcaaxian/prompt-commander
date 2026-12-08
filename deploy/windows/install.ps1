@@ -1,62 +1,75 @@
-# Prompt Commander - install on a Windows LAN host (run in an elevated PowerShell):
+# Prompt Commander - install on a Windows LAN host with Docker Desktop (run in an elevated PowerShell):
 #   git clone https://github.com/jamcaaxian/prompt-commander.git C:\prompt-commander
-#   powershell -ExecutionPolicy Bypass -File C:\prompt-commander\deploy\windows\install.ps1
-# What it does: clone/update the repo, npm install + build, register a startup
-# task that keeps the server running (restarts it if it exits), open the port
-# in Windows Firewall for the local subnet, and start the server.
+#   powershell -ExecutionPolicy Bypass -File C:\prompt-commander\deploy\windows\install.ps1 -Branch develop
+# What it does: check Docker, check out the branch, stop the old v2 server (Node + startup task) if it is
+# there, write deploy\standalone\.env with random secrets (once; never overwritten), build and start the
+# whole stack (deploy\standalone\docker-compose.yml), open the port for the local subnet, and print the
+# one-time admin setup link.
+# ASCII only: Windows PowerShell 5.1 reads BOM-less files as ANSI.
 param(
   [string]$Dir = "C:\prompt-commander",
+  [string]$Branch = "main",
   [int]$Port = 8787
 )
 $ErrorActionPreference = "Continue"
-$TaskName = "PromptCommander"
 $Repo = "https://github.com/jamcaaxian/prompt-commander.git"
 
 function Fail($msg) { Write-Host "FAILED: $msg" -ForegroundColor Red; exit 1 }
+function RandomBytes($n) {
+  $bytes = New-Object byte[] $n
+  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+  return ,$bytes
+}
 
-$node = (Get-Command node -ErrorAction SilentlyContinue).Source
-if (-not $node) { Fail "node not found; install Node.js 24 or newer" }
-$major = [int]((& node -v).TrimStart("v").Split(".")[0])
-if ($major -lt 24) { Fail "Node.js $(& node -v) is too old; need 24 or newer" }
+if (-not (Get-Command docker -ErrorAction SilentlyContinue)) { Fail "docker not found; install Docker Desktop first" }
+docker info --format "{{.ServerVersion}}" > $null 2>&1
+if ($LASTEXITCODE -ne 0) { Fail "Docker is installed but not running; start Docker Desktop and try again" }
 
 if (-not (Test-Path (Join-Path $Dir ".git"))) {
   git clone $Repo $Dir
   if ($LASTEXITCODE -ne 0) { Fail "git clone" }
 }
 Set-Location $Dir
+git fetch origin $Branch
+if ($LASTEXITCODE -ne 0) { Fail "git fetch" }
+git checkout $Branch
+if ($LASTEXITCODE -ne 0) { Fail "git checkout $Branch" }
+git pull --ff-only origin $Branch
+if ($LASTEXITCODE -ne 0) { Fail "git pull" }
 
-& (Join-Path $Dir "deploy\windows\update.ps1") -Dir $Dir -NoRestart
-if ($LASTEXITCODE -ne 0) { Fail "update" }
+# The v2 server (Node, startup task "PromptCommander") used the same port; v3 replaces it.
+$oldTask = Get-ScheduledTask -TaskName "PromptCommander" -ErrorAction SilentlyContinue
+if ($oldTask) {
+  Stop-ScheduledTask -TaskName "PromptCommander" -ErrorAction SilentlyContinue
+  Unregister-ScheduledTask -TaskName "PromptCommander" -Confirm:$false
+  Write-Host "Removed the v2 startup task 'PromptCommander'"
+}
+Get-CimInstance Win32_Process |
+  Where-Object { ($_.Name -eq "node.exe" -and $_.CommandLine -like "*server\main.ts*") -or
+                 ($_.Name -eq "cmd.exe" -and $_.CommandLine -like "*run-server.cmd*") } |
+  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
-# Wrapper: run the server forever, restart 3 s after it exits, log to logs\server.log
-New-Item -ItemType Directory -Force (Join-Path $Dir "logs") | Out-Null
-$runner = Join-Path $Dir "logs\run-server.cmd"
-$runnerText = @"
-@echo off
-cd /d "$Dir"
-set PORT=$Port
-:loop
-echo [%date% %time%] starting server >> logs\server.log
-"$node" server\main.ts >> logs\server.log 2>&1
-echo [%date% %time%] server exited with %errorlevel%, restarting in 3 s >> logs\server.log
-timeout /t 3 /nobreak > nul
-goto loop
-"@
-# cmd.exe needs CRLF line endings for goto labels to work reliably
-($runnerText -split "\r?\n") -join "`r`n" | Set-Content -Path $runner -Encoding ascii -NoNewline
+$compose = Join-Path $Dir "deploy\standalone\docker-compose.yml"
+$envFile = Join-Path $Dir "deploy\standalone\.env"
+if (-not (Test-Path $envFile)) {
+  $password = -join ((RandomBytes 16) | ForEach-Object { $_.ToString("x2") })
+  $key = [Convert]::ToBase64String((RandomBytes 32))
+  @(
+    "PORT=$Port",
+    "POSTGRES_PASSWORD=$password",
+    "SECRETS_KEY=$key"
+  ) | Set-Content -Path $envFile -Encoding ascii
+  Write-Host "Wrote $envFile (keep it: SECRETS_KEY encrypts the keys entered in the admin console)"
+} else {
+  Write-Host "Keeping the existing $envFile"
+}
 
-$action = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$runner`"" -WorkingDirectory $Dir
-$trigger = New-ScheduledTaskTrigger -AtStartup
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-  -ExecutionTimeLimit ([TimeSpan]::Zero) -StartWhenAvailable -MultipleInstances IgnoreNew
-$principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
-Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings `
-  -Principal $principal -Force | Out-Null
-Write-Host "Startup task '$TaskName' registered"
+docker compose -f $compose up -d --build --remove-orphans
+if ($LASTEXITCODE -ne 0) { Fail "docker compose up; see: docker compose -f $compose logs" }
 
 Get-NetFirewallRule -DisplayName "Prompt Commander" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 New-NetFirewallRule -DisplayName "Prompt Commander" -Direction Inbound -Protocol TCP -LocalPort $Port `
   -Action Allow -Profile Any -RemoteAddress LocalSubnet | Out-Null
 Write-Host "Firewall: TCP $Port open for the local subnet"
 
-& (Join-Path $Dir "deploy\windows\restart.ps1")
+& (Join-Path $PSScriptRoot "status.ps1") -Dir $Dir

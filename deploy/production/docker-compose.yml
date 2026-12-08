@@ -1,0 +1,120 @@
+# 正式环境（跟 main 分支）。Dokploy（poppin-volcengine-my-ops-1）从 GitHub 检出后在
+# poppin-volcengine-gz-app-1 上构建并发布，请求经共享入口 poppin-edge 进来，只转给 web 一个容器。
+# 先构建，迁移（migrate）跑完 api 才启动，最后等健康检查通过。
+# Dokploy 写在本目录 .env 里的只有非机密的发布变量（APP_NAME、镜像名）；机密在主机的
+# /etc/poppin/env/prompt-commander-production.env：DATABASE_URL、SECRETS_KEY。
+# 项目名就是运行中容器的身份，取 Dokploy 写进 .env 的服务名：手工执行 compose 也落在同一套容器上。
+name: ${APP_NAME:?}
+
+x-server: &server
+    image: ${SERVER_IMAGE:?}
+    restart: unless-stopped
+    env_file: /etc/poppin/env/prompt-commander-production.env
+    mem_limit: 1g
+    environment: &server-env
+        NODE_ENV: production
+        REDIS_URL: redis://redis:6379
+
+x-node-health: &node-health
+    interval: 5s
+    timeout: 5s
+    retries: 12
+
+services:
+    web:
+        image: ${WEB_IMAGE:?}
+        build:
+            context: ../..
+            dockerfile: deploy/Dockerfile
+            target: web
+        restart: unless-stopped
+        networks:
+            default: {}
+            edge:
+                aliases:
+                    - prompt-commander-production-web
+        expose:
+            - "3000"
+        mem_limit: 128m
+        healthcheck:
+            test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/version.json"]
+            interval: 5s
+            timeout: 3s
+            retries: 12
+
+    migrate:
+        <<: *server
+        # 只有它带构建：api、match、agent 用同一个镜像
+        build:
+            context: ../..
+            dockerfile: deploy/Dockerfile
+            target: server
+        restart: "no"
+        command: ["node", "--env-file=/app/version.env", "/app/api/dist/migrate.js"]
+
+    api:
+        <<: *server
+        environment:
+            <<: *server-env
+            PORT: "8787"
+        depends_on:
+            migrate:
+                condition: service_completed_successfully
+            redis:
+                condition: service_healthy
+        healthcheck:
+            <<: *node-health
+            test:
+                - CMD
+                - node
+                - -e
+                - 'fetch("http://127.0.0.1:8787/api/healthz").then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))'
+
+    match:
+        <<: *server
+        command: ["node", "--env-file=/app/version.env", "/app/match/dist/main.js"]
+        environment:
+            <<: *server-env
+            PORT: "8788"
+        depends_on:
+            redis:
+                condition: service_healthy
+        healthcheck:
+            <<: *node-health
+            test:
+                - CMD
+                - node
+                - -e
+                - 'fetch("http://127.0.0.1:8788/healthz").then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))'
+
+    agent:
+        <<: *server
+        command: ["node", "--env-file=/app/version.env", "/app/agent/dist/main.js"]
+        environment:
+            <<: *server-env
+            PORT: "8789"
+        healthcheck:
+            <<: *node-health
+            test:
+                - CMD
+                - node
+                - -e
+                - 'fetch("http://127.0.0.1:8789/healthz").then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))'
+
+    # 只放会过期的东西（对局票据、限流计数），重启丢了没关系，所以不落盘
+    redis:
+        image: public.ecr.aws/docker/library/redis:8-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
+        restart: unless-stopped
+        command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb"]
+        mem_limit: 96m
+        healthcheck:
+            test: ["CMD", "redis-cli", "ping"]
+            interval: 5s
+            timeout: 3s
+            retries: 12
+
+networks:
+    # 共享入口由 poppin-infra 创建和持有；正式环境只通过稳定别名把 web 暴露给它。
+    edge:
+        name: prompt-commander-production-edge
+        external: true

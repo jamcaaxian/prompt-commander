@@ -1,0 +1,58 @@
+# 整套服务唯一的入口：发前台（/）和后台（/admin/）的静态页面，把 /api 转给 api、/play（WebSocket）转给 match。
+# 服务器上它在 poppin-edge 后面，HTTPS 由那边负责；单机部署时它直接对局域网开放。
+{
+	admin off
+	auto_https off
+	servers {
+		# 只认这些地址转来的 X-Forwarded-*：服务器上是 poppin-edge 所在的容器网络。
+		# 单机部署时客户端就是局域网地址，要改成只信本机，否则任何人都能伪造来源 IP 绕过限流。
+		trusted_proxies static {$TRUSTED_PROXIES:private_ranges}
+	}
+}
+
+# 单页应用：带哈希的资源永久缓存；找不到的资源就是 404（不能回落到 index.html，否则浏览器会把 HTML 当脚本执行，
+# 也不能带永久缓存，否则部署瞬间碰巧没取到的文件会在这个浏览器里一直是 404）；其余路径回落到 index.html，每次确认新版本。
+(spa) {
+	@hashed {
+		path /assets/*
+		file
+	}
+	handle @hashed {
+		header Cache-Control "public, max-age=31536000, immutable"
+		file_server
+	}
+	handle /assets/* {
+		respond 404
+	}
+	handle {
+		header Cache-Control "no-cache"
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+:3000 {
+	encode zstd gzip
+
+	handle /api/* {
+		reverse_proxy {$API_UPSTREAM:api:8787}
+	}
+
+	# 对局的 WebSocket
+	handle /play {
+		reverse_proxy {$MATCH_UPSTREAM:match:8788}
+	}
+
+	redir /admin /admin/ 308
+
+	# 后台按 /admin/ 构建，资源路径都带这个前缀
+	handle_path /admin/* {
+		root * /srv/admin
+		import spa
+	}
+
+	handle {
+		root * /srv/web
+		import spa
+	}
+}

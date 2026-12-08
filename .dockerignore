@@ -1,0 +1,27 @@
+# 构建上下文只带源码：依赖在镜像里重新安装。
+**/node_modules
+**/dist
+**/.turbo
+**/.tanstack
+**/coverage
+**/*.log
+
+# 本机的环境变量文件里有密钥，绝不能进镜像
+**/.env
+**/.env.*
+!**/.env.example
+
+# 构建用不到的目录
+.git
+# 只放行当前提交的引用：Dokploy 从 Git 检出后直接构建，镜像的版本号从这里读（deploy/revision.sh）
+!.git/HEAD
+!.git/refs/heads
+!.git/packed-refs
+.github
+.claude
+docs
+infra
+deploy/standalone/backups
+deploy/windows
+.worktrees
+.agent-secrets.env

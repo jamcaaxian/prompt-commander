@@ -1,0 +1,176 @@
+# 单机部署：一台装了 Docker 的机器（Windows 局域网主机、自己的服务器）跑整套服务，数据库和缓存也在这里。
+# 配置在同目录的 .env（安装脚本生成，含数据库密码和主密钥，不进 Git），模板见 .env.example。
+#   docker compose -f deploy/standalone/docker-compose.yml up -d --build
+# 浏览器打开 http://<这台机器的地址>:8787；第一次启动后，管理员设置链接在 api 的日志里：
+#   docker compose -f deploy/standalone/docker-compose.yml logs api
+name: prompt-commander
+
+x-server: &server
+    image: ${SERVER_IMAGE:-prompt-commander-server:local}
+    restart: unless-stopped
+    mem_limit: 512m
+    environment: &server-env
+        NODE_ENV: production
+        DATABASE_URL: postgres://prompt_commander:${POSTGRES_PASSWORD:?}@postgres:5432/prompt_commander
+        REDIS_URL: redis://redis:6379
+
+x-node-health: &node-health
+    interval: 10s
+    timeout: 5s
+    retries: 6
+
+services:
+    web:
+        image: ${WEB_IMAGE:-prompt-commander-web:local}
+        build:
+            context: ../..
+            dockerfile: deploy/Dockerfile
+            target: web
+        restart: unless-stopped
+        ports:
+            - "${PORT:-8787}:3000"
+        environment:
+            # 这里没有前置入口，客户端直接连进来：只信本机，别人伪造的 X-Forwarded-For 不算数
+            TRUSTED_PROXIES: 127.0.0.1/32
+        mem_limit: 128m
+        depends_on:
+            api:
+                condition: service_healthy
+            match:
+                condition: service_healthy
+        healthcheck:
+            test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/version.json"]
+            interval: 10s
+            timeout: 3s
+            retries: 6
+
+    migrate:
+        <<: *server
+        # 只有它带构建：api、match、agent 用同一个镜像
+        build:
+            context: ../..
+            dockerfile: deploy/Dockerfile
+            target: server
+        restart: "no"
+        command: ["node", "--env-file=/app/version.env", "/app/api/dist/migrate.js"]
+        depends_on:
+            postgres:
+                condition: service_healthy
+
+    api:
+        <<: *server
+        environment:
+            <<: *server-env
+            SECRETS_KEY: ${SECRETS_KEY:?}
+            PORT: "8787"
+            # Docker Desktop 转发端口时看不到真实客户端地址，局域网里所有人是同一个 IP
+            IP_LIMIT_SCALE: "50"
+        depends_on:
+            migrate:
+                condition: service_completed_successfully
+            redis:
+                condition: service_healthy
+        healthcheck:
+            <<: *node-health
+            test:
+                - CMD
+                - node
+                - -e
+                - 'fetch("http://127.0.0.1:8787/api/healthz").then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))'
+
+    match:
+        <<: *server
+        command: ["node", "--env-file=/app/version.env", "/app/match/dist/main.js"]
+        environment:
+            <<: *server-env
+            PORT: "8788"
+        depends_on:
+            redis:
+                condition: service_healthy
+        healthcheck:
+            <<: *node-health
+            test:
+                - CMD
+                - node
+                - -e
+                - 'fetch("http://127.0.0.1:8788/healthz").then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))'
+
+    agent:
+        <<: *server
+        command: ["node", "--env-file=/app/version.env", "/app/agent/dist/main.js"]
+        environment:
+            <<: *server-env
+            PORT: "8789"
+        healthcheck:
+            <<: *node-health
+            test:
+                - CMD
+                - node
+                - -e
+                - 'fetch("http://127.0.0.1:8789/healthz").then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))'
+
+    postgres:
+        image: public.ecr.aws/docker/library/postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
+        restart: unless-stopped
+        environment:
+            POSTGRES_USER: prompt_commander
+            POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+            POSTGRES_DB: prompt_commander
+        volumes:
+            - postgres:/var/lib/postgresql/data
+        mem_limit: 512m
+        healthcheck:
+            test: ["CMD", "pg_isready", "-U", "prompt_commander", "-d", "prompt_commander"]
+            interval: 5s
+            timeout: 3s
+            retries: 12
+
+    # 只放会过期的东西（对局票据、限流计数），重启丢了没关系，所以不落盘
+    redis:
+        image: public.ecr.aws/docker/library/redis:8-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
+        restart: unless-stopped
+        command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb"]
+        mem_limit: 96m
+        healthcheck:
+            test: ["CMD", "redis-cli", "ping"]
+            interval: 5s
+            timeout: 3s
+            retries: 12
+
+    # 每天备份一次数据库到 deploy/standalone/backups，保留最近 14 份。带 --clean，恢复时直接覆盖现有的表
+    backup:
+        image: public.ecr.aws/docker/library/postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
+        restart: unless-stopped
+        environment:
+            PGHOST: postgres
+            PGUSER: prompt_commander
+            PGPASSWORD: ${POSTGRES_PASSWORD:?}
+            PGDATABASE: prompt_commander
+        volumes:
+            - ./backups:/backups
+        entrypoint: ["sh", "/backup.sh"]
+        configs:
+            - source: backup-script
+              target: /backup.sh
+        mem_limit: 128m
+        depends_on:
+            postgres:
+                condition: service_healthy
+
+configs:
+    backup-script:
+        content: |
+            set -u
+            while true; do
+                file="/backups/prompt-commander-$$(date +%Y%m%d-%H%M).sql.gz"
+                if pg_dump --no-owner --clean --if-exists | gzip > "$$file.part"; then
+                    mv "$$file.part" "$$file" && echo "backup $$file"
+                else
+                    echo "backup failed" >&2
+                fi
+                ls -1t /backups/prompt-commander-*.sql.gz 2> /dev/null | tail -n +15 | xargs -r rm -f
+                sleep 86400
+            done
+
+volumes:
+    postgres:

@@ -31,6 +31,19 @@ npm run play
 
 换端口：`PORT=9000 npm run play`。如果朋友打不开，检查房主电脑的防火墙是否放行了这个端口。
 
+### 放在一台 Windows 电脑上常驻运行
+
+用管理员 PowerShell 执行（需要已装 Git 和 Node.js 24+）：
+
+```powershell
+git clone https://github.com/jamcaaxian/prompt-commander.git C:\prompt-commander
+powershell -ExecutionPolicy Bypass -File C:\prompt-commander\deploy\windows\install.ps1
+```
+
+它会安装依赖并构建、注册开机自启的计划任务「PromptCommander」（进程退出会自动重启，日志在 `C:\prompt-commander\logs\server.log`）、在防火墙里对本地子网放行 8787 端口，然后启动服务器。
+
+以后更新到最新版：`powershell -ExecutionPolicy Bypass -File C:\prompt-commander\deploy\windows\update.ps1`；只重启：同目录下的 `restart.ps1`。
+
 ## 怎么玩
 
 1. **搭 Agent**：大厅里点「编辑 / 搭建」。左边是节点库，点一下就加到画布上；从一个接口拖到另一个接口连线。接口形状一样才能连（圆 = 观察，菱形 = 记忆，方 = 指令，三角 = 触发，六边形 = 工具）。每个节点花芯片，总预算 100。

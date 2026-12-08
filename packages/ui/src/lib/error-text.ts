@@ -3,7 +3,7 @@ import { ApiFailure, type ClientErrorCode, type PlayErrorCode } from "@pc/protoc
 const text: Record<ClientErrorCode, string> = {
     bad_request: "填写的内容不符合要求",
     unauthorized: "请先登录",
-    forbidden: "没有权限",
+    forbidden: "无权限",
     not_found: "找不到这项内容",
     rate_limited: "操作太频繁，请稍后再试",
     email_taken: "这个邮箱已经注册过了",

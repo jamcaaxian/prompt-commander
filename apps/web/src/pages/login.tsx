@@ -14,9 +14,9 @@ export function Login() {
             description="回到你的指挥位。"
             footer={
                 <>
-                    还没有账号？
+                    尚无账号？
                     <Link to="/register" className="text-foreground underline-offset-4 hover:underline">
-                        注册一个
+                        立即注册
                     </Link>
                 </>
             }

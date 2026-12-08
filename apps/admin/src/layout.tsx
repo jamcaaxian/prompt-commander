@@ -41,11 +41,11 @@ export function Layout() {
     }
     if (me.data.role !== "admin") {
         return (
-            <Centered title="没有权限">
+            <Centered title="无权限">
                 <p className="text-sm text-muted-foreground">
                     {me.data.nickname} 不是管理员。
                     <a href="/" className="text-foreground underline-offset-4 hover:underline">
-                        回到游戏
+                        返回游戏
                     </a>
                 </p>
             </Centered>
@@ -73,7 +73,7 @@ export function Layout() {
                     <AvatarMark avatar={me.data.avatar} className="size-8" />
                     <span className="truncate">{me.data.nickname}</span>
                     <a href="/" className="ml-auto text-xs text-muted-foreground hover:text-foreground">
-                        回到游戏
+                        返回游戏
                     </a>
                 </div>
             </aside>

@@ -19,7 +19,7 @@ const setupToken = await issueSetupToken(db);
 if (setupToken) {
     // 故意打印到日志：只有能看日志的人（部署的人）拿得到，24 小时内有效，重启后换新
     console.log(
-        `\n还没有管理员。在浏览器里打开「网站地址 + 下面这段」创建第一个管理员，24 小时内有效：\n/setup?token=${setupToken}\n`
+        `\n尚无管理员。在浏览器里打开「网站地址 + 下面这段」创建第一个管理员，24 小时内有效：\n/setup?token=${setupToken}\n`
     );
 }
 

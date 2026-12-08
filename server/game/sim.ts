@@ -20,6 +20,7 @@ export interface PlayerSetup {
   color: number;
   agentName: string;
   usesLLM: boolean;
+  autoPick?: boolean;
 }
 
 export interface Controller {
@@ -42,7 +43,7 @@ export function emptyIntent(aim = 0): Intent {
 }
 
 function newWeapon(id: WeaponId): WeaponState {
-  return { id, level: 1, cd: 0, charge: 0, heat: 0, overheatUntil: 0, dmgBonus: 0 };
+  return { id, level: 1, cd: 0, charge: 0, heat: 0, overheatUntil: -1e9, dmgBonus: 0 };
 }
 
 export function angleDiff(a: number, b: number): number {
@@ -67,13 +68,14 @@ export class Game {
   logs: { entry: LogEntry; to: string | "all" }[] = [];
   rnd: () => number;
   nextId = 1;
-  flareUntil = 0;
+  flareUntil = -1e9;
   pickRound = 0;
   supplyCd: number[];
   deathOrder: string[] = [];
   ended = false;
   startedWith: number;
   chat: { t: number; from: string; text: string }[] = [];
+  private lastUseError = new Map<string, { text: string; t: number }>();
   /** 每个玩家上一 tick 看得到的敌人（用于「发现新敌人」事件） */
   private seenPrev = new Map<string, Set<string>>();
   private visCache = new Map<string, { mask: Uint8Array; sources: VisionSource[] }>();
@@ -102,8 +104,8 @@ export class Game {
         hp: PLAYER_MAX_HP, maxHp: PLAYER_MAX_HP, alive: true, diedAt: 0, place: 0,
         weapon: newWeapon("cannon"), second: null, passives: {}, slots: [null, null, null], element: null,
         intent: emptyIntent(aim),
-        shieldUntil: 0, cloakUntil: 0, frozenUntil: 0, stunUntil: 0, slowUntil: 0, slowMul: 1, chill: 0, chillUntil: 0,
-        burnUntil: 0, invulnUntil: 0, revealedUntil: 0, radarUntil: 0, jammedUntil: 0, omniNext: false, rushNext: false,
+        shieldUntil: -1e9, cloakUntil: -1e9, frozenUntil: -1e9, stunUntil: -1e9, slowUntil: -1e9, slowMul: 1, chill: 0, chillUntil: -1e9,
+        burnUntil: -1e9, invulnUntil: -1e9, revealedUntil: -1e9, radarUntil: -1e9, jammedUntil: -1e9, omniNext: false, rushNext: false,
         totemUsed: false, pull: null, portalCd: 0,
         offer: null,
         next: { pickCount: 1, rerolls: 0, minRarity: 0, blind: false, peek: false, optionCount: null, hacked: false },
@@ -284,8 +286,13 @@ export class Game {
       for (const u of p.intent.uses) {
         const err = useActive(this, p, u.slot, u);
         if (err) {
-          this.log(err, "error", p.id);
-          this.emit(p, { type: "intel", text: `道具使用失败：${err}` });
+          // 同一句失败提示 8 秒内只说一次，免得 Agent 反复尝试时刷屏
+          const last = this.lastUseError.get(p.id);
+          if (!last || last.text !== err || this.t - last.t > 8) {
+            this.lastUseError.set(p.id, { text: err, t: this.t });
+            this.log(err, "error", p.id);
+            this.emit(p, { type: "intel", text: `道具使用失败：${err}` });
+          }
         }
       }
       for (const s of p.slots) if (s) s.cd = Math.max(0, s.cd - DT);
@@ -886,7 +893,7 @@ export class Game {
       const owner = this.player(o.owner) ?? null;
       if (this.t >= o.until) {
         if (o.kind === "mortar_mark") this.explode(o.x, o.y, 1.5, Number(o.data.dmg), owner, 1);
-        if (o.kind === "dynamite") this.explode(o.x, o.y, 2, 35, owner, 3);
+        if (o.kind === "dynamite") this.explode(o.x, o.y, 2, 120, owner, 3);
         if (o.kind === "portal") {
           const pair = this.objects.find((q) => q.id === o.data.pair);
           if (pair) this.removeObject(pair);
@@ -1005,8 +1012,8 @@ export class Game {
 
   updateStatuses(): void {
     for (const p of this.alivePlayers()) {
-      if (this.t < p.burnUntil) this.damage(p, 4 * DT, null, p.x, p.y, { pure: true });
-      if (this.hasPassive(p, "grass_master") && this.tile(p.x, p.y) === T.GRASS) p.hp = Math.min(p.maxHp, p.hp + 2 * DT);
+      if (this.t < p.burnUntil) this.damage(p, p.maxHp * 0.01 * DT, null, p.x, p.y, { pure: true });
+      if (this.hasPassive(p, "grass_master") && this.tile(p.x, p.y) === T.GRASS) p.hp = Math.min(p.maxHp, p.hp + p.maxHp * 0.02 * DT);
       if (this.phase === "overtime") {
         p.hp -= p.maxHp * OVERTIME_DRAIN * DT;
       }

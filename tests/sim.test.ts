@@ -109,9 +109,30 @@ test("加时阶段每秒扣 1% 最大血量，最终必然结束", () => {
   while (!g.ended && ticks < 20 * 400) {
     g.step();
     ticks++;
-    if (Math.abs(g.t - 70) < 0.01) hpAt70 = g.players[0].hp;
+    if (Math.abs(g.t - 70) < 0.01) hpAt70 = g.players[0].hp / g.players[0].maxHp;
   }
   assert.ok(g.ended);
-  assert.ok(g.t >= 159 && g.t <= 161, `满血 100 应在加时 100 秒后结束，实际 ${g.t.toFixed(1)}`);
-  assert.ok(Math.abs(hpAt70 - 90) < 0.5, `加时 10 秒后应剩 90 血，实际 ${hpAt70}`);
+  assert.ok(g.t >= 159 && g.t <= 161, `满血应在加时 100 秒后结束，实际 ${g.t.toFixed(1)}`);
+  assert.ok(Math.abs(hpAt70 - 0.9) < 0.005, `加时 10 秒后应剩 90% 血，实际 ${hpAt70}`);
+});
+
+test("玩家的 /go 指令不会被内置大脑马上改掉", () => {
+  const g = botGame(2, 7);
+  while (g.phase === "weapon_pick") g.step();
+  const p = g.players[0];
+  const rt = g.controllers.get(p.id) as AgentRuntime;
+  const cx = Math.floor(g.map.w / 2) + 0.5;
+  rt.onCommand(g, p, "/go 中央", false);
+  const goal = rt.rx.goal;
+  assert.ok(goal && goal.k === "point", "应设置移动目标");
+  // 把另一个人放到眼前，内置大脑想打他也不能改掉玩家的去处
+  const o = g.players[1];
+  o.x = p.x + 2;
+  o.y = p.y;
+  for (let i = 0; i < 20 * 4; i++) {
+    g.step();
+    if (rt.rx.goal !== goal) break;
+  }
+  const reached = Math.hypot(p.x - cx, p.y - cx) < 2;
+  assert.ok(rt.rx.goal === goal || reached, `4 秒内目标被改成了 ${JSON.stringify(rt.rx.goal)}`);
 });

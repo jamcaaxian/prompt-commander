@@ -14,6 +14,9 @@ import { parseCommand } from "./commands.ts";
 import { callLLM, extractJson } from "./llm.ts";
 import { asciiText, fmtTime, mapText, offerText, selfText, soundText, timeText, visionText } from "./observe.ts";
 
+/** 玩家指令保护期（秒）：内置大脑不会在这段时间里改掉玩家指定的去处/目标 */
+const ORDER_LOCK = 25;
+
 interface TriggerPath {
   brain: number;
   conds: { expr: Expr; want: boolean }[];
@@ -255,11 +258,21 @@ export class AgentRuntime implements Controller {
       return;
     }
     const host = this.host(new Set(Object.keys(ACTION_DOCS)));
+    const goalBefore = this.rx.goal;
+    const targetBefore = this.rx.targetId;
+    let failed = 0;
     for (const a of parsed.actions) {
       if (a.fallbackOnly && cmdBrains.length) continue;
       const r = applyAction(host, a);
-      if (r.startsWith("✗")) g.log(r, "error", p.id);
+      if (r.startsWith("✗")) {
+        failed++;
+        g.log(r, "error", p.id);
+      }
     }
+    // 记住玩家亲自下的移动/目标指令，内置大脑在 ORDER_LOCK 秒内不会覆盖它
+    const newGoal = this.rx.goal !== goalBefore ? this.rx.goal : null;
+    const newTarget = this.rx.targetId !== targetBefore || parsed.actions.some((a) => a.tool === "set_target") ? this.rx.targetId : null;
+    if (newGoal || newTarget) this.rx.order = { goal: newGoal, targetId: newTarget, until: g.t + ORDER_LOCK, text };
     if (parsed.rule) {
       const err = this.rx.addRule(parsed.rule.name, parsed.rule.when, parsed.rule.steps, 3, g.t);
       if (err) {
@@ -268,6 +281,7 @@ export class AgentRuntime implements Controller {
       }
     }
     if (parsed.cancel) {
+      this.rx.order = null;
       this.rx.goal = null;
       this.rx.tactics = [];
       this.rx.targetId = null;
@@ -275,7 +289,7 @@ export class AgentRuntime implements Controller {
       this.rx.aimOverride = null;
       for (const b of this.brains) b.commands = [];
     }
-    if (parsed.reply) g.log(parsed.reply, "command", p.id);
+    if (parsed.reply && !(failed && failed === parsed.actions.length && !parsed.rule)) g.log(parsed.reply, "command", p.id);
     if (parsed.brainText) {
       this.remember(g, `玩家指令：${parsed.brainText}`);
       for (const b of cmdBrains) {
@@ -523,6 +537,7 @@ export class AgentRuntime implements Controller {
     const p = this.player;
     if (!g || !p || !p.offer) return "现在没有可选的卡";
     if (i < 0 || i >= p.offer.options.length) return "没有这张卡";
+    if (p.autoPick && !p.offer.hacked) return g.pick(p, i, "agent");
     p.offer.agentSuggestion = i;
     const id = p.offer.options[i];
     const name = p.offer.hidden ? `第 ${i + 1} 张` : p.offer.kind === "weapon" ? WEAPONS[id as WeaponId].name : ITEMS[id].name;

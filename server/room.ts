@@ -271,7 +271,7 @@ export class Room {
     for (const m of fighters) {
       const rt = new AgentRuntime(m.agent!, m.profiles, { thinkBudget: this.settings.thinkBudget });
       runtimes.set(m.id, rt);
-      setups.push({ id: m.id, name: m.name, color: m.color, agentName: m.agent!.name, usesLLM: rt.usesLLM });
+      setups.push({ id: m.id, name: m.name, color: m.color, agentName: m.agent!.name, usesLLM: rt.usesLLM, autoPick: m.isBot });
     }
     const game = new Game(setups, { seed: this.settings.mapSeed || undefined, regularTime: this.settings.regularTime });
     for (const [id, rt] of runtimes) {

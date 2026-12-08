@@ -74,11 +74,23 @@ export class Reflex {
   private pathKey = "";
   private pathAt = -99;
   private lastPos = { x: 0, y: 0, t: 0 };
-  private stuckUntil = 0;
+  private stuckUntil = -1e9;
   private stuckDir = { x: 0, y: 0 };
   private exploreGoal: { x: number; y: number } | null = null;
   private mineTimer = 0;
   sayText: string | null = null;
+  /** 玩家亲自下的移动/目标指令：在这之前内置大脑不会改掉它（LLM 大脑自己读指令决定） */
+  order: { goal: MoveGoal | null; targetId: string | null; until: number; text: string } | null = null;
+
+  /** 玩家指令是否还在生效：移动目标没走到、没被别的指令替换、没超时 */
+  orderActive(t: number): { move: boolean; target: boolean } {
+    const o = this.order;
+    if (!o || t >= o.until) return { move: false, target: false };
+    const move = !!o.goal && this.goal === o.goal;
+    const target = !!o.targetId && this.targetId === o.targetId;
+    if (!move && !target) this.order = null;
+    return { move, target };
+  }
 
   constructor(cfg: ReflexConfig) {
     this.cfg = cfg;

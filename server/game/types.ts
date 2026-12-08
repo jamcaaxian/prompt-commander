@@ -60,6 +60,8 @@ export interface Player {
   color: number;
   agentName: string;
   usesLLM: boolean;
+  /** Bot：Agent 的选卡建议直接生效，不等倒计时 */
+  autoPick?: boolean;
   x: number;
   y: number;
   vx: number;

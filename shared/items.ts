@@ -59,7 +59,7 @@ const list: ItemDef[] = [
   { id: "dash", code: "B2", name: "冲刺", kind: "active", rarity: "common", category: "B", desc: "朝目标方向瞬间冲刺 4 格。", charges: 0, cooldown: 6, targeting: "point", range: 4 },
   { id: "blink", code: "B3", name: "短距传送", kind: "active", rarity: "rare", category: "B", desc: "传送到视野内 8 格内任意空地。", charges: 0, cooldown: 12, targeting: "point", range: 8 },
   { id: "repair", code: "B4", name: "修理包", kind: "active", rarity: "common", category: "B", desc: "回复 30% 血量（2 次）。", charges: 2, cooldown: 1, targeting: "none" },
-  { id: "armor", code: "B5", name: "装甲板", kind: "passive", rarity: "common", category: "B", desc: "最大血量 +20。" },
+  { id: "armor", code: "B5", name: "装甲板", kind: "passive", rarity: "common", category: "B", desc: "最大血量 +20%。" },
   { id: "engine", code: "B6", name: "引擎超频", kind: "passive", rarity: "common", category: "B", desc: "移速 +15%。" },
   { id: "grass_master", code: "B7", name: "草丛专精", kind: "passive", rarity: "rare", category: "B", desc: "在草丛中只有贴身才会被发现，并且每秒回 2 血。" },
   { id: "berserk", code: "B8", name: "残血狂暴", kind: "passive", rarity: "rare", category: "B", desc: "血量低于 30% 时伤害 +40%。" },
@@ -79,7 +79,7 @@ const list: ItemDef[] = [
   // D. 地形与陷阱
   { id: "wall_builder", code: "D1", name: "建墙器", kind: "active", rarity: "common", category: "D", desc: "在身前放置 3 格砖墙（3 次）。", charges: 3, cooldown: 1, targeting: "front" },
   { id: "steel_plate", code: "D2", name: "钢板", kind: "active", rarity: "rare", category: "D", desc: "在身前放置 1 格钢墙（2 次）。", charges: 2, cooldown: 1, targeting: "front" },
-  { id: "dynamite", code: "D3", name: "炸药包", kind: "active", rarity: "common", category: "D", desc: "扔到目标点，1 秒后爆炸，炸毁半径 2 内的砖墙并造成 35 伤害（2 次）。", charges: 2, cooldown: 2, targeting: "point", range: 6 },
+  { id: "dynamite", code: "D3", name: "炸药包", kind: "active", rarity: "common", category: "D", desc: "扔到目标点，1 秒后爆炸，炸毁半径 2 内的砖墙并造成 120 伤害（2 次）。", charges: 2, cooldown: 2, targeting: "point", range: 6 },
   { id: "portal", code: "D4", name: "传送门", kind: "active", rarity: "epic", category: "D", desc: "在脚下和目标点各放一个传送门，所有人都能用，持续 30 秒。", charges: 0, cooldown: 30, targeting: "point", range: 14 },
   { id: "slow_field", code: "D5", name: "减速力场", kind: "active", rarity: "rare", category: "D", desc: "目标点半径 2.5 内的敌人减速 50%，持续 6 秒。", charges: 0, cooldown: 15, targeting: "point", range: 10 },
   { id: "turret", code: "D6", name: "炮台", kind: "active", rarity: "epic", category: "D", desc: "放置一座自动炮台，持续 15 秒。", charges: 0, cooldown: 25, targeting: "front" },

@@ -14,7 +14,7 @@ export const FORCE_MOVE_COOLDOWN = 3; // 强制移动冷却（秒）
 
 export const PLAYER_RADIUS = 0.38;
 export const PLAYER_SPEED = 3.6; // 格/秒
-export const PLAYER_MAX_HP = 100;
+export const PLAYER_MAX_HP = 800;
 export const VISION_RADIUS = 7;
 export const GRASS_REVEAL_DIST = 1.6; // 草丛里的人在此距离内才会被看到
 export const BASE_ACTIVE_SLOTS = 3;

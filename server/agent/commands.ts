@@ -164,7 +164,7 @@ export function parseCommand(g: Game, p: Player, rx: Reflex, text: string): Pars
       if (!parts.length) return { ...out, error: "要用哪个道具？" };
       const item = parts[0];
       const rest = parts.slice(1).join(" ");
-      if (/时|when|if/i.test(rest)) {
+      if (/时|when|if|[<>=≤≥]|低于|高于|少于|多于/i.test(rest)) {
         const when = normalizeCond(rest.replace(/^(当|在|when|if)/i, ""));
         out.rule = { name: `用${item}`, when, steps: [{ use: item, at: "target" }] };
         out.reply = `收到，${rest}自动使用 ${item}`;

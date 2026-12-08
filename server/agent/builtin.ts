@@ -120,8 +120,16 @@ export function builtinThink(h: ActionHost, style: BuiltinStyle): string {
     useIf("fake_signal", { x: g.map.w - p.x, y: g.map.h - p.y });
   }
   useIf("hacker");
-  useIf("duplicate");
+  if (p.slots.some((s) => s && s.itemId !== "duplicate" && ITEMS[s.itemId]?.kind === "active")) useIf("duplicate");
   useIf("omniscience");
+
+  // 玩家亲自下的指令优先：只管开火和道具，不改去处/目标
+  const order = rx.orderActive(g.t);
+  if (order.move || order.target) {
+    if (!order.target && target) act({ tool: "set_target", target: target.name });
+    act({ tool: "fire_mode", mode: "auto" });
+    return `执行玩家指令：${rx.order?.text ?? ""}`;
+  }
 
   // 移动与目标
   if (target) {

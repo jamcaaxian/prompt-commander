@@ -17,7 +17,7 @@ export function applyPassive(g: Game, p: Player, id: string): void {
       if (!p.second) {
         const pool = WEAPON_IDS.filter((w) => w !== p.weapon.id);
         const w = pool[Math.floor(g.rnd() * pool.length)];
-        p.second = { id: w, level: 1, cd: 0, charge: 0, heat: 0, overheatUntil: 0, dmgBonus: 0 };
+        p.second = { id: w, level: 1, cd: 0, charge: 0, heat: 0, overheatUntil: -1e9, dmgBonus: 0 };
         g.log(`${p.name} 获得副武器 ${WEAPONS[w].name}`, "event", p.id);
       } else if (id === "sidearm" && p.second.level < MAX_WEAPON_LEVEL) p.second.level++;
       break;
@@ -29,8 +29,8 @@ export function applyPassive(g: Game, p: Player, id: string): void {
       break;
     }
     case "armor":
-      p.maxHp += 20;
-      p.hp += 20;
+      p.hp += Math.round(p.maxHp * 0.2);
+      p.maxHp += Math.round(p.maxHp * 0.2);
       break;
     case "hoard":
       p.slots.push(null);

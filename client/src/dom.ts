@@ -12,6 +12,7 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = 
     else if (k === "style") el.setAttribute("style", String(v));
     else if (k === "value") (el as unknown as { value: unknown }).value = v;
     else if (k === "checked") (el as unknown as { checked: boolean }).checked = !!v;
+    else if (k === "html") el.innerHTML = String(v);
     else if (v === true) el.setAttribute(k, "");
     else el.setAttribute(k, String(v));
   }
@@ -22,26 +23,43 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props: Props = 
   return el;
 }
 
+/** 把一段受信任的 SVG 字符串变成节点 */
+export function svg(markup: string): Element {
+  const t = document.createElement("template");
+  t.innerHTML = markup.trim();
+  return t.content.firstElementChild!;
+}
+
 let toastTimer = 0;
-export function toast(msg: string, ms = 4000): void {
+export function toast(msg: string, kind: "info" | "error" | "good" = "info", ms = 3500): void {
   document.querySelector(".toast")?.remove();
-  const t = h("div", { class: "toast" }, msg);
+  const t = h("div", { class: `toast ${kind}` }, msg);
   document.body.append(t);
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => t.remove(), ms);
 }
 
-export function modal(content: HTMLElement, onClose?: () => void): () => void {
+export function modal(title: string, content: HTMLElement, opts: { wide?: boolean; onClose?: () => void } = {}): () => void {
   const bg = h("div", { class: "modal-bg" });
-  const box = h("div", { class: "modal px" }, content);
-  bg.append(box);
   const close = () => {
     bg.remove();
-    onClose?.();
+    document.removeEventListener("keydown", onKey);
+    opts.onClose?.();
   };
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape") close();
+  };
+  const box = h(
+    "div",
+    { class: `modal${opts.wide ? " wide" : ""}` },
+    h("div", { class: "modal-head" }, h("h2", {}, title), h("button", { class: "icon-btn", title: "关闭", onclick: close }, "✕")),
+    content,
+  );
+  bg.append(box);
   bg.addEventListener("mousedown", (e) => {
     if (e.target === bg) close();
   });
+  document.addEventListener("keydown", onKey);
   document.body.append(bg);
   return close;
 }
@@ -49,4 +67,13 @@ export function modal(content: HTMLElement, onClose?: () => void): () => void {
 /** replaceChildren，但会忽略 null/false（条件渲染用） */
 export function fill(el: Element, ...children: (Node | string | null | undefined | false)[]): void {
   el.replaceChildren(...children.filter((c): c is Node | string => c !== null && c !== undefined && c !== false));
+}
+
+export function glyph(ch: string, color: string, cls = ""): HTMLElement {
+  return h("span", { class: `glyph ${cls}`, style: `--g:${color}` }, ch);
+}
+
+export function fmtTime(t: number): string {
+  const s = Math.max(0, Math.floor(t));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 }

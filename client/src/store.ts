@@ -1,70 +1,27 @@
-// 本地存储：名字、Agent 列表、模型 Key（只存在你自己的浏览器里）。
+// 全局状态：当前用户、大厅、房间。界面订阅变化重新渲染。
 
-import { TEMPLATES, type AgentGraph, type ModelProfile } from "../../shared/nodes.ts";
+import type { ChatLine, RoomState, RoomSummary, UserSelf } from "../../shared/protocol.ts";
 
-const K = {
-  name: "pc.name",
-  agents: "pc.agents",
-  selected: "pc.selectedAgent",
-  profiles: "pc.profiles",
-};
-
-function load<T>(key: string, def: T): T {
-  try {
-    const v = localStorage.getItem(key);
-    return v ? (JSON.parse(v) as T) : def;
-  } catch {
-    return def;
-  }
-}
-function save(key: string, v: unknown): void {
-  localStorage.setItem(key, JSON.stringify(v));
+export interface AppState {
+  user: UserSelf | null;
+  rooms: RoomSummary[];
+  online: number;
+  room: RoomState | null;
+  chat: ChatLine[];
+  connected: boolean;
 }
 
-export interface SavedAgent {
-  id: string;
-  graph: AgentGraph;
-  updatedAt: number;
-  version: number;
+type Listener = (s: AppState, changed: keyof AppState) => void;
+
+export const state: AppState = { user: null, rooms: [], online: 0, room: null, chat: [], connected: false };
+const listeners = new Set<Listener>();
+
+export function set<K extends keyof AppState>(key: K, value: AppState[K]): void {
+  state[key] = value;
+  for (const l of listeners) l(state, key);
 }
 
-export const store = {
-  get name(): string {
-    return load(K.name, "");
-  },
-  set name(v: string) {
-    save(K.name, v);
-  },
-  agents(): SavedAgent[] {
-    let list = load<SavedAgent[]>(K.agents, []);
-    if (!list.length) {
-      list = [{ id: `a${Date.now()}`, graph: TEMPLATES[0].make(), updatedAt: Date.now(), version: 1 }];
-      save(K.agents, list);
-    }
-    return list;
-  },
-  saveAgent(a: SavedAgent): void {
-    const list = this.agents().filter((x) => x.id !== a.id);
-    list.unshift(a);
-    save(K.agents, list);
-  },
-  deleteAgent(id: string): void {
-    save(K.agents, this.agents().filter((x) => x.id !== id));
-  },
-  get selectedId(): string {
-    return load(K.selected, "");
-  },
-  set selectedId(v: string) {
-    save(K.selected, v);
-  },
-  selected(): SavedAgent {
-    const list = this.agents();
-    return list.find((a) => a.id === this.selectedId) ?? list[0];
-  },
-  profiles(): ModelProfile[] {
-    return load<ModelProfile[]>(K.profiles, []);
-  },
-  saveProfiles(p: ModelProfile[]): void {
-    save(K.profiles, p);
-  },
-};
+export function subscribe(l: Listener): () => void {
+  listeners.add(l);
+  return () => listeners.delete(l);
+}

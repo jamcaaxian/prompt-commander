@@ -264,7 +264,8 @@ export class FixedAgent implements Controller {
   }
 
   selfInfo(): { tactic: TacticId | null; byPlayer: boolean; moveTarget: { x: number; y: number } | null } {
-    return { tactic: this.tactic, byPlayer: this.byPlayer, moveTarget: this.moveTarget?.byPlayer ? { x: this.moveTarget.x, y: this.moveTarget.y } : null };
+    // 自由发挥时报告它自己挑的战术，界面上能看到它在干什么
+    return { tactic: this.tactic ?? this.auto, byPlayer: this.byPlayer, moveTarget: this.moveTarget?.byPlayer ? { x: this.moveTarget.x, y: this.moveTarget.y } : null };
   }
 
   stats(): { llmCalls: number; says: number; tacticsUsed: number } {

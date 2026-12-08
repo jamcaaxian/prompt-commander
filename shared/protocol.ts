@@ -235,6 +235,8 @@ export interface Snapshot {
   tileChanges: [number, number][];
   zone: ZoneView | null;
   spectating: boolean;
+  /** 已经倒下的人（大家都知道） */
+  dead: string[];
 }
 
 export interface RosterEntry {

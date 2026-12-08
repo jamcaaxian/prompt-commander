@@ -1,24 +1,38 @@
-// WebSocket 连接（断线自动重连）。
+// WebSocket 连接：连上先用登录令牌打招呼，断线自动重连。
 
 import type { ClientMsg, ServerMsg } from "../../shared/protocol.ts";
+import { getToken } from "./api.ts";
 
 type Handler = (msg: ServerMsg) => void;
 
 export class Net {
   ws: WebSocket | null = null;
   handlers = new Set<Handler>();
-  onOpen: (() => void) | null = null;
-  onClose: (() => void) | null = null;
+  onState: ((connected: boolean) => void) | null = null;
+  /** 令牌失效（被服务器拒绝） */
+  onUnauthorized: (() => void) | null = null;
   private retry = 0;
-  private closedByUser = false;
+  private stopped = true;
 
-  connect(): void {
+  start(): void {
+    this.stopped = false;
+    this.open();
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.ws?.close();
+    this.ws = null;
+  }
+
+  private open(): void {
     const proto = location.protocol === "https:" ? "wss" : "ws";
     const ws = new WebSocket(`${proto}://${location.host}/ws`);
     this.ws = ws;
     ws.onopen = () => {
       this.retry = 0;
-      this.onOpen?.();
+      ws.send(JSON.stringify({ t: "hello", token: getToken() } satisfies ClientMsg));
+      this.onState?.(true);
     };
     ws.onmessage = (ev) => {
       let msg: ServerMsg;
@@ -29,11 +43,19 @@ export class Net {
       }
       for (const h of this.handlers) h(msg);
     };
-    ws.onclose = () => {
-      this.onClose?.();
-      if (this.closedByUser) return;
+    ws.onclose = (ev) => {
+      if (this.ws !== ws) return;
+      this.onState?.(false);
+      if (ev.code === 4001) {
+        this.stopped = true;
+        this.onUnauthorized?.();
+        return;
+      }
+      if (ev.code === 4002 || this.stopped) return;
       this.retry++;
-      setTimeout(() => this.connect(), Math.min(5000, 500 * this.retry));
+      setTimeout(() => {
+        if (!this.stopped) this.open();
+      }, Math.min(5000, 500 * this.retry));
     };
   }
 

@@ -32,7 +32,7 @@ export interface UserRow {
 export const DEFAULT_LLM: LlmSettings = {
   baseUrl: "https://api.deepseek.com",
   apiKey: "",
-  model: "deepseek-flash",
+  model: "deepseek-v4-flash",
   disableThinking: true,
   maxCallsPerMatch: 0,
   thinkInterval: 5,

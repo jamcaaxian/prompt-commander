@@ -1168,6 +1168,7 @@ export class Game {
       t: this.t, phase: this.phase, alive: this.alivePlayers().length, self, players, bullets, objects, effects,
       vision: omni ? [{ x: this.map.w / 2, y: this.map.h / 2, r: this.map.w * 2, xray: true }] : this.visibility(viewer!).sources,
       tileChanges: [], zone: this.zoneView(), spectating: omni,
+      dead: this.players.filter((p) => !p.alive).map((p) => p.id),
     };
   }
 

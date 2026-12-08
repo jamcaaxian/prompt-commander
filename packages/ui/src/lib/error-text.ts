@@ -1,4 +1,4 @@
-import { ApiFailure, type ClientErrorCode } from "@pc/protocol";
+import { ApiFailure, type ClientErrorCode, type PlayErrorCode } from "@pc/protocol";
 
 const text: Record<ClientErrorCode, string> = {
     bad_request: "填写的内容不符合要求",
@@ -22,3 +22,8 @@ const text: Record<ClientErrorCode, string> = {
 export function errorText(error: unknown): string {
     return error instanceof ApiFailure ? text[error.code] : text.internal;
 }
+
+const playText: Record<PlayErrorCode, string> = { rooms_full: "同时开着的对局太多了，请稍后再试" };
+
+/** 对局服务发来的错误码转成给人看的一句话。 */
+export const playErrorText = (code: PlayErrorCode): string => playText[code];

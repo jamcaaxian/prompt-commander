@@ -11,6 +11,7 @@
     "dependencies": {
         "@fontsource-variable/geist": "catalog:",
         "@fontsource-variable/noto-sans-sc": "catalog:",
+        "@pc/maps": "workspace:*",
         "@pc/protocol": "workspace:*",
         "@pc/ui": "workspace:*",
         "@tanstack/react-query": "catalog:",

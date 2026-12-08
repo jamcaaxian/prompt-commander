@@ -7,16 +7,6 @@ export const ticketTtlSeconds = 30;
 export const playTicket = z.object({ userId: z.string(), nickname: z.string(), avatar: avatarSchema });
 export type PlayTicket = z.infer<typeof playTicket>;
 
-// 对局 WebSocket 的消息。第 1 步只有握手，后面的步骤在这里加。
-export const serverMessage = z.discriminatedUnion("type", [
-    z.object({ type: z.literal("welcome"), nickname: z.string(), server: z.string(), version: z.string() }),
-    z.object({ type: z.literal("pong"), t: z.number() })
-]);
-export type ServerMessage = z.infer<typeof serverMessage>;
-
-export const clientMessage = z.discriminatedUnion("type", [z.object({ type: z.literal("ping"), t: z.number() })]);
-export type ClientMessage = z.infer<typeof clientMessage>;
-
 // —— 对局里的数据：模拟（packages/sim）按这些类型产出，对局服务按队伍过滤后发给浏览器 ——
 
 export const teamId = z.union([z.literal(0), z.literal(1)]);
@@ -106,3 +96,41 @@ export const matchSnapshot = z.object({
     bomb: bombSnapshot
 });
 export type MatchSnapshot = z.infer<typeof matchSnapshot>;
+
+// —— 对局 WebSocket 的消息 ——
+
+/** 对局服务每秒发几次快照（模拟每秒 30 帧，快照抽 20 帧，中间的事件攒到下一次快照里一起发）。 */
+export const snapshotRate = 20;
+
+export const rosterEntry = z.object({ id: z.string(), name: z.string(), team: teamId });
+export type RosterEntry = z.infer<typeof rosterEntry>;
+
+/** 对局里的错误码，文案在前端。 */
+export const playErrorCodes = ["rooms_full"] as const;
+export type PlayErrorCode = (typeof playErrorCodes)[number];
+
+export const serverMessage = z.discriminatedUnion("type", [
+    z.object({ type: z.literal("welcome"), nickname: z.string(), server: z.string(), version: z.string() }),
+    z.object({ type: z.literal("pong"), t: z.number() }),
+    /** 一局开始：地图、种子和双方名单。第 2 步只有观战机器人对打。 */
+    z.object({
+        type: z.literal("match-start"),
+        map: z.string(),
+        seed: z.int(),
+        tickRate: z.int(),
+        roster: z.array(rosterEntry)
+    }),
+    /** 这一刻的局面，加上从上一次快照到现在发生的事件。 */
+    z.object({ type: z.literal("snapshot"), snapshot: matchSnapshot, events: z.array(matchEvent) }),
+    z.object({ type: z.literal("error"), code: z.enum(playErrorCodes) })
+]);
+export type ServerMessage = z.infer<typeof serverMessage>;
+
+export const clientMessage = z.discriminatedUnion("type", [
+    z.object({ type: z.literal("ping"), t: z.number() }),
+    /** 开一局机器人对打来看；已经在看的话从头再开一局。speed 是快进倍数。 */
+    z.object({ type: z.literal("watch"), speed: z.union([z.literal(1), z.literal(2), z.literal(4)]).optional() }),
+    /** 不看了，对局停下。 */
+    z.object({ type: z.literal("stop") })
+]);
+export type ClientMessage = z.infer<typeof clientMessage>;

@@ -8,6 +8,7 @@ import { Login } from "./pages/login";
 import { Me } from "./pages/me";
 import { Register } from "./pages/register";
 import { Setup } from "./pages/setup";
+import { Watch } from "./pages/watch";
 
 type Context = { queryClient: QueryClient };
 
@@ -45,8 +46,9 @@ const signedIn = createRoute({
 });
 const lobby = createRoute({ getParentRoute: () => signedIn, path: "/lobby", component: Lobby });
 const me = createRoute({ getParentRoute: () => signedIn, path: "/me", component: Me });
+const watch = createRoute({ getParentRoute: () => signedIn, path: "/watch", component: Watch });
 
-const routeTree = root.addChildren([landing, login, register, setup, signedIn.addChildren([lobby, me])]);
+const routeTree = root.addChildren([landing, login, register, setup, signedIn.addChildren([lobby, me, watch])]);
 
 export const createAppRouter = (queryClient: QueryClient) =>
     createRouter({ routeTree, context: { queryClient }, defaultPreload: "intent" });

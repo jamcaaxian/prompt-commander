@@ -70,6 +70,22 @@ describe("对局服务握手", () => {
         expect(await connect("forged").closed).toBe(closeCodes.badTicket);
     });
 
+    it("要看机器人对打：先收到开局，再收到快照；断开以后房间就停了", async () => {
+        await putTicket("watcher");
+        const c = connect("watcher");
+        await c.next();
+        c.ws.send(JSON.stringify({ type: "watch" }));
+        expect(await c.next()).toMatchObject({ type: "match-start", map: "research-facility", tickRate: 30 });
+        expect(await c.next()).toMatchObject({ type: "snapshot", snapshot: { phase: "buy" } });
+        const health = await (await fetch(`http://${base}/healthz`)).json();
+        expect(health).toMatchObject({ players: 1, rooms: 1 });
+        c.ws.close();
+        await c.closed;
+        await expect
+            .poll(async () => JSON.stringify(await (await fetch(`http://${base}/healthz`)).json()))
+            .toContain('"rooms":0');
+    });
+
     it("发来看不懂的消息就断开", async () => {
         await putTicket("noisy");
         const c = connect("noisy");

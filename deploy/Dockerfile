@@ -29,8 +29,12 @@ COPY apps/match/package.json apps/match/
 COPY apps/agent/package.json apps/agent/
 COPY apps/web/package.json apps/web/
 COPY apps/admin/package.json apps/admin/
+COPY packages/brain/package.json packages/brain/
 COPY packages/db/package.json packages/db/
+COPY packages/maps/package.json packages/maps/
+COPY packages/nav/package.json packages/nav/
 COPY packages/protocol/package.json packages/protocol/
+COPY packages/sim/package.json packages/sim/
 COPY packages/tsconfig/package.json packages/tsconfig/
 COPY packages/ui/package.json packages/ui/
 RUN --mount=type=cache,id=prompt-commander-pnpm-store,target=/pnpm/store pnpm install --frozen-lockfile

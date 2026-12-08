@@ -1,5 +1,25 @@
-import { sendJson, serverMessage, ticketView, type ClientMessage } from "@pc/protocol";
+import { sendJson, serverMessage, ticketView, type ClientMessage, type ServerMessage } from "@pc/protocol";
 import { useEffect, useState } from "react";
+
+/** 用登录态换一张进入票据，连上对局服务。拿不到票据时抛错。 */
+export async function openPlaySocket(): Promise<WebSocket> {
+    const { ticket } = await sendJson("POST", "/play/ticket", undefined, ticketView);
+    const scheme = location.protocol === "https:" ? "wss" : "ws";
+    return new WebSocket(`${scheme}://${location.host}/play?ticket=${encodeURIComponent(ticket)}`);
+}
+
+/** 读一条服务端消息：不是文本、不是 JSON 或者对不上 schema 都当没收到。 */
+export function readServerMessage(data: unknown): ServerMessage | null {
+    if (typeof data !== "string") return null;
+    try {
+        const parsed = serverMessage.safeParse(JSON.parse(data));
+        return parsed.success ? parsed.data : null;
+    } catch {
+        return null;
+    }
+}
+
+export const sendMessage = (socket: WebSocket, message: ClientMessage) => socket.send(JSON.stringify(message));
 
 export type Link =
     | { state: "connecting" }
@@ -19,23 +39,19 @@ export function useMatchLink(): Link {
         let cancelled = false;
 
         const connect = async () => {
-            let ticket: string;
+            let socket: WebSocket;
             try {
-                ({ ticket } = await sendJson("POST", "/play/ticket", undefined, ticketView));
+                socket = await openPlaySocket();
             } catch {
                 if (!cancelled) setLink({ state: "offline", reason: "拿不到进入票据" });
                 return;
             }
-            if (cancelled) return;
-            const scheme = location.protocol === "https:" ? "wss" : "ws";
-            const socket = new WebSocket(`${scheme}://${location.host}/play?ticket=${encodeURIComponent(ticket)}`);
+            if (cancelled) return socket.close();
             ws = socket;
-            const send = (m: ClientMessage) => socket.send(JSON.stringify(m));
+            const send = (m: ClientMessage) => sendMessage(socket, m);
             socket.addEventListener("message", event => {
-                if (typeof event.data !== "string") return;
-                const parsed = serverMessage.safeParse(JSON.parse(event.data));
-                if (!parsed.success) return;
-                const m = parsed.data;
+                const m = readServerMessage(event.data);
+                if (!m) return;
                 if (m.type === "welcome") {
                     setLink({ state: "online", server: m.server, version: m.version, latency: null });
                     send({ type: "ping", t: performance.now() });

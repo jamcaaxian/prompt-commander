@@ -3,6 +3,7 @@ import { Button } from "@pc/ui/components/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@pc/ui/components/card";
 import { cn } from "@pc/ui/lib/utils";
 import { useSuspenseQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { meQuery } from "../lib/session";
 import { useMatchLink } from "../lib/play";
@@ -25,10 +26,13 @@ export function Lobby() {
                             <Badge variant="secondary">即将开放</Badge>
                         </CardAction>
                     </CardHeader>
-                    <CardContent className="mt-auto">
+                    <CardContent className="mt-auto flex flex-col items-start gap-4">
                         <p className="text-sm text-muted-foreground">
-                            地图、对局和指挥正在做。现在可以先确认你和对局服务器之间的连接。
+                            地图、对局和机器人已经能打了，画面和指挥正在做。现在可以先看一局机器人对打。
                         </p>
+                        <Button render={<Link to="/watch" />} nativeButton={false}>
+                            看机器人对打
+                        </Button>
                     </CardContent>
                 </Card>
 

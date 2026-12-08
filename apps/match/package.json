@@ -11,11 +11,16 @@
     },
     "dependencies": {
         "ioredis": "catalog:",
+        "recast-navigation": "catalog:",
         "ws": "catalog:",
         "zod": "catalog:"
     },
     "devDependencies": {
+        "@pc/brain": "workspace:*",
+        "@pc/maps": "workspace:*",
+        "@pc/nav": "workspace:*",
         "@pc/protocol": "workspace:*",
+        "@pc/sim": "workspace:*",
         "@pc/tsconfig": "workspace:*",
         "@testcontainers/redis": "catalog:",
         "@types/node": "catalog:",

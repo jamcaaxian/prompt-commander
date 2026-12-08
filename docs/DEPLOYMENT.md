@@ -31,7 +31,16 @@ git clone https://github.com/jamcaaxian/prompt-commander.git C:\prompt-commander
 powershell -ExecutionPolicy Bypass -File C:\prompt-commander\deploy\windows\install.ps1 -Branch develop
 ```
 
-脚本会检查 Docker、停掉 v2 的 Node 服务、生成 `.env`、构建并启动、在防火墙里对局域网放行端口，最后打印管理员设置链接。之后：
+脚本会检查 Docker、生成 `.env`、构建并启动、在防火墙里对局域网放行端口，最后打印管理员设置链接。
+
+v2（Node 版）也用 8787 端口。用默认端口安装会停掉并移除 v2；想让两个版本并存，就换个目录和端口装 v3，v2 照常跑：
+
+```powershell
+git clone https://github.com/jamcaaxian/prompt-commander.git C:\prompt-commander-v3
+powershell -ExecutionPolicy Bypass -File C:\prompt-commander-v3\deploy\windows\install.ps1 -Dir C:\prompt-commander-v3 -Branch develop -Port 8790
+```
+
+之后（并存时都加上 `-Dir C:\prompt-commander-v3`）：
 
 - 更新：`deploy\windows\update.ps1`（拉最新代码、只重建变了的容器，数据不动）
 - 重启：`deploy\windows\restart.ps1`；看状态：`deploy\windows\status.ps1`

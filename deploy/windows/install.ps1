@@ -1,10 +1,11 @@
 # Prompt Commander - install on a Windows LAN host with Docker Desktop (run in an elevated PowerShell):
 #   git clone https://github.com/jamcaaxian/prompt-commander.git C:\prompt-commander
 #   powershell -ExecutionPolicy Bypass -File C:\prompt-commander\deploy\windows\install.ps1 -Branch develop
-# What it does: check Docker, check out the branch, stop the old v2 server (Node + startup task) if it is
-# there, write deploy\standalone\.env with random secrets (once; never overwritten), build and start the
-# whole stack (deploy\standalone\docker-compose.yml), open the port for the local subnet, and print the
-# one-time admin setup link.
+# What it does: check Docker, check out the branch, write deploy\standalone\.env with random secrets
+# (once; never overwritten), build and start the whole stack (deploy\standalone\docker-compose.yml), open
+# the port for the local subnet, and print the one-time admin setup link.
+# The v2 server (Node, startup task "PromptCommander") listens on 8787. With -Port 8787 it is stopped and
+# removed; with any other port it keeps running next to v3.
 # ASCII only: Windows PowerShell 5.1 reads BOM-less files as ANSI.
 param(
   [string]$Dir = "C:\prompt-commander",
@@ -37,17 +38,19 @@ if ($LASTEXITCODE -ne 0) { Fail "git checkout $Branch" }
 git pull --ff-only origin $Branch
 if ($LASTEXITCODE -ne 0) { Fail "git pull" }
 
-# The v2 server (Node, startup task "PromptCommander") used the same port; v3 replaces it.
-$oldTask = Get-ScheduledTask -TaskName "PromptCommander" -ErrorAction SilentlyContinue
-if ($oldTask) {
-  Stop-ScheduledTask -TaskName "PromptCommander" -ErrorAction SilentlyContinue
-  Unregister-ScheduledTask -TaskName "PromptCommander" -Confirm:$false
-  Write-Host "Removed the v2 startup task 'PromptCommander'"
+if ($Port -eq 8787) {
+  $oldTask = Get-ScheduledTask -TaskName "PromptCommander" -ErrorAction SilentlyContinue
+  if ($oldTask) {
+    Stop-ScheduledTask -TaskName "PromptCommander" -ErrorAction SilentlyContinue
+    Unregister-ScheduledTask -TaskName "PromptCommander" -Confirm:$false
+    Write-Host "Removed the v2 startup task 'PromptCommander'"
+  }
+  Get-CimInstance Win32_Process |
+    Where-Object { ($_.Name -eq "node.exe" -and $_.CommandLine -like "*server\main.ts*") -or
+                   ($_.Name -eq "cmd.exe" -and $_.CommandLine -like "*run-server.cmd*") } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+  Get-NetFirewallRule -DisplayName "Prompt Commander" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
 }
-Get-CimInstance Win32_Process |
-  Where-Object { ($_.Name -eq "node.exe" -and $_.CommandLine -like "*server\main.ts*") -or
-                 ($_.Name -eq "cmd.exe" -and $_.CommandLine -like "*run-server.cmd*") } |
-  ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
 $compose = Join-Path $Dir "deploy\standalone\docker-compose.yml"
 $envFile = Join-Path $Dir "deploy\standalone\.env"
@@ -67,8 +70,9 @@ if (-not (Test-Path $envFile)) {
 docker compose -f $compose up -d --build --remove-orphans
 if ($LASTEXITCODE -ne 0) { Fail "docker compose up; see: docker compose -f $compose logs" }
 
-Get-NetFirewallRule -DisplayName "Prompt Commander" -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-New-NetFirewallRule -DisplayName "Prompt Commander" -Direction Inbound -Protocol TCP -LocalPort $Port `
+$rule = "Prompt Commander v3 (TCP $Port)"
+Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+New-NetFirewallRule -DisplayName $rule -Direction Inbound -Protocol TCP -LocalPort $Port `
   -Action Allow -Profile Any -RemoteAddress LocalSubnet | Out-Null
 Write-Host "Firewall: TCP $Port open for the local subnet"
 

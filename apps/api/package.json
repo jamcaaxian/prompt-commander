@@ -1,0 +1,35 @@
+{
+    "name": "api",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "dev": "tsx watch --env-file-if-exists=.env src/main.ts",
+        "build": "tsdown",
+        "typecheck": "tsc --noEmit",
+        "test": "vitest run",
+        "db:migrate": "MIGRATIONS_DIR=../../packages/db/drizzle tsx --env-file-if-exists=.env src/migrate.ts"
+    },
+    "dependencies": {
+        "@hono/node-server": "catalog:",
+        "@node-rs/argon2": "catalog:",
+        "drizzle-orm": "catalog:",
+        "hono": "catalog:",
+        "ioredis": "catalog:",
+        "pg": "catalog:",
+        "zod": "catalog:"
+    },
+    "devDependencies": {
+        "@pc/db": "workspace:*",
+        "@pc/protocol": "workspace:*",
+        "@pc/tsconfig": "workspace:*",
+        "@testcontainers/postgresql": "catalog:",
+        "@testcontainers/redis": "catalog:",
+        "@types/node": "catalog:",
+        "testcontainers": "catalog:",
+        "tsdown": "catalog:",
+        "tsx": "catalog:",
+        "typescript": "catalog:",
+        "vitest": "catalog:"
+    }
+}

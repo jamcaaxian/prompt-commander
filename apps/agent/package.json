@@ -1,0 +1,22 @@
+{
+    "name": "agent",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "dev": "tsx watch --env-file-if-exists=.env src/main.ts",
+        "build": "tsdown",
+        "typecheck": "tsc --noEmit"
+    },
+    "dependencies": {
+        "@hono/node-server": "catalog:",
+        "hono": "catalog:"
+    },
+    "devDependencies": {
+        "@pc/tsconfig": "workspace:*",
+        "@types/node": "catalog:",
+        "tsdown": "catalog:",
+        "tsx": "catalog:",
+        "typescript": "catalog:"
+    }
+}

@@ -1,0 +1,28 @@
+{
+    "name": "match",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "scripts": {
+        "dev": "tsx watch --env-file-if-exists=.env src/main.ts",
+        "build": "tsdown",
+        "typecheck": "tsc --noEmit",
+        "test": "vitest run"
+    },
+    "dependencies": {
+        "ioredis": "catalog:",
+        "ws": "catalog:",
+        "zod": "catalog:"
+    },
+    "devDependencies": {
+        "@pc/protocol": "workspace:*",
+        "@pc/tsconfig": "workspace:*",
+        "@testcontainers/redis": "catalog:",
+        "@types/node": "catalog:",
+        "@types/ws": "catalog:",
+        "tsdown": "catalog:",
+        "tsx": "catalog:",
+        "typescript": "catalog:",
+        "vitest": "catalog:"
+    }
+}

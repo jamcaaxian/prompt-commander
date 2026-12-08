@@ -1,0 +1,87 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "./tokens.css";
+
+@custom-variant dark (&:is(.dark *));
+/* 应用目录由 Tailwind 自动扫描；本包的组件在应用目录之外，要单独声明。 */
+@source "../**/*.{ts,tsx}";
+
+/*
+ * 元素的默认样式只写在这一层（同 POPUP）：base 层排在工具类之前，页面和组件在 className 里写的工具类总能盖过它。
+ */
+@layer base {
+    * {
+        /* 焦点轮廓用不透明的 ring：模板的 outline-ring/50 在深底上不到 3:1 */
+        @apply border-border outline-ring;
+    }
+    html {
+        font-synthesis: none;
+        text-rendering: optimizeLegibility;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+    }
+    html.dark {
+        color-scheme: dark;
+        /* 脚本跑起来之前先铺好深底，打开页面不会先闪一下白 */
+        background-color: var(--ink-950);
+    }
+    body {
+        @apply bg-background font-sans text-foreground;
+    }
+
+    /* 键盘焦点：贴着元素圆角走的实色轮廓。表单控件和 Button 换成 Luma 的描边加柔光环，在各自的组件里声明。 */
+    :focus-visible {
+        @apply outline-2 outline-offset-2;
+    }
+
+    a,
+    button,
+    input,
+    select,
+    textarea,
+    summary {
+        @apply touch-manipulation [-webkit-tap-highlight-color:transparent];
+    }
+    button,
+    summary {
+        @apply cursor-pointer;
+    }
+
+    input,
+    textarea {
+        @apply caret-foreground;
+    }
+    ::placeholder {
+        @apply text-muted-foreground opacity-100;
+    }
+    /* Chrome、Safari 的自动填充会给输入框涂一块方形的浅蓝底：让底色和字色一直停在过渡开始之前 */
+    input:-webkit-autofill,
+    input:-webkit-autofill:hover,
+    input:-webkit-autofill:focus {
+        transition:
+            background-color 600000s 0s,
+            color 600000s 0s;
+    }
+
+    h1,
+    h2,
+    h3 {
+        @apply text-balance;
+    }
+    /* 数字等宽：计时、比分、经济跳动时不左右晃 */
+    .tabular {
+        font-variant-numeric: tabular-nums;
+    }
+    svg {
+        @apply shrink-0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        @apply animate-none! transition-none! scroll-auto!;
+    }
+}

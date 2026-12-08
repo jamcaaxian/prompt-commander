@@ -1,0 +1,24 @@
+import { ApiFailure, type ClientErrorCode } from "@pc/protocol";
+
+const text: Record<ClientErrorCode, string> = {
+    bad_request: "填写的内容不符合要求",
+    unauthorized: "请先登录",
+    forbidden: "没有权限",
+    not_found: "找不到这项内容",
+    rate_limited: "操作太频繁，请稍后再试",
+    email_taken: "这个邮箱已经注册过了",
+    nickname_taken: "这个昵称已经有人用了",
+    invalid_credentials: "邮箱或密码不对",
+    account_banned: "这个账号已被封禁",
+    registration_closed: "暂时不开放注册",
+    setup_not_needed: "管理员已经创建过了",
+    setup_token_invalid: "设置链接无效或已过期，请重启服务后用日志里的新链接",
+    last_admin: "至少要保留一个管理员",
+    network: "连不上服务器，请检查网络后再试",
+    internal: "服务出了点问题，请稍后再试"
+};
+
+/** 把任何错误转成给人看的一句话。 */
+export function errorText(error: unknown): string {
+    return error instanceof ApiFailure ? text[error.code] : text.internal;
+}

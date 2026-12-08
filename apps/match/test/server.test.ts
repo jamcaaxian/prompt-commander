@@ -1,0 +1,80 @@
+import { createHash } from "node:crypto";
+import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
+import { Redis } from "ioredis";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { WebSocket } from "ws";
+import { closeCodes, createMatchServer, readJson } from "../src/server";
+
+let container: StartedRedisContainer;
+let redis: Redis;
+let server: ReturnType<typeof createMatchServer>;
+let base: string;
+
+beforeAll(async () => {
+    container = await new RedisContainer("public.ecr.aws/docker/library/redis:8-alpine").start();
+    redis = new Redis(container.getConnectionUrl());
+    server = createMatchServer({ redis, version: "test" });
+    await new Promise<void>(resolve => server.http.listen(0, resolve));
+    const address = server.http.address();
+    if (typeof address !== "object" || !address) throw new Error("对局服务没有监听端口");
+    base = `127.0.0.1:${address.port}`;
+});
+
+afterAll(async () => {
+    await server.close();
+    redis.disconnect();
+    await container.stop();
+});
+
+async function putTicket(ticket: string) {
+    const hash = createHash("sha256").update(ticket).digest("hex");
+    await redis.set(
+        `ticket:${hash}`,
+        JSON.stringify({ userId: "u1", nickname: "Rook", avatar: { face: "visor", color: "#ffb547" } }),
+        "EX",
+        30
+    );
+}
+
+/** 连上去，收集服务端发来的消息，直到连接关闭或收到 n 条。 */
+function connect(ticket: string) {
+    const ws = new WebSocket(`ws://${base}/play?ticket=${ticket}`);
+    const messages: unknown[] = [];
+    const closed = new Promise<number>(resolve => ws.on("close", code => resolve(code)));
+    const next = () => new Promise<unknown>(resolve => ws.once("message", data => resolve(readJson(data))));
+    ws.on("message", data => messages.push(readJson(data)));
+    return { ws, messages, closed, next };
+}
+
+describe("对局服务握手", () => {
+    it("健康检查报出版本和在线人数", async () => {
+        const res = await fetch(`http://${base}/healthz`);
+        expect(await res.json()).toMatchObject({ ok: true, service: "match", version: "test", players: 0 });
+    });
+
+    it("凭票据进入，收到欢迎；ping 有 pong", async () => {
+        await putTicket("good");
+        const c = connect("good");
+        expect(await c.next()).toMatchObject({ type: "welcome", nickname: "Rook", version: "test" });
+        c.ws.send(JSON.stringify({ type: "ping", t: 42 }));
+        expect(await c.next()).toEqual({ type: "pong", t: 42 });
+        c.ws.close();
+    });
+
+    it("票据只能用一次，假票据直接断开", async () => {
+        await putTicket("once");
+        const first = connect("once");
+        await first.next();
+        first.ws.close();
+        expect(await connect("once").closed).toBe(closeCodes.badTicket);
+        expect(await connect("forged").closed).toBe(closeCodes.badTicket);
+    });
+
+    it("发来看不懂的消息就断开", async () => {
+        await putTicket("noisy");
+        const c = connect("noisy");
+        await c.next();
+        c.ws.send("not json");
+        expect(await c.closed).toBe(closeCodes.badMessage);
+    });
+});

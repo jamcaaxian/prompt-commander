@@ -1,0 +1,25 @@
+{
+    "name": "@pc/db",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "exports": {
+        ".": "./src/index.ts"
+    },
+    "scripts": {
+        "typecheck": "tsc --noEmit",
+        "db:generate": "drizzle-kit generate"
+    },
+    "dependencies": {
+        "@pc/protocol": "workspace:*",
+        "drizzle-orm": "catalog:",
+        "pg": "catalog:"
+    },
+    "devDependencies": {
+        "@pc/tsconfig": "workspace:*",
+        "@types/node": "catalog:",
+        "@types/pg": "catalog:",
+        "drizzle-kit": "catalog:",
+        "typescript": "catalog:"
+    }
+}

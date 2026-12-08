@@ -2,37 +2,58 @@
 
 export const T = {
   EMPTY: 0,
-  BRICK: 1,
-  STEEL: 2,
+  WALL: 1, // 软墙：能打碎
+  HARD: 2, // 硬墙：打不碎
   GRASS: 3,
-  WATER: 4,
-  ICE: 5,
-  SUPPLY: 6,
-  MIRROR: 7,
+  WATER: 4, // 人过不去，子弹能过
+  ICE: 5, // 会滑
+  CRATE: 6, // 补给箱：打碎掉道具
+  BOUNCE: 7, // 弹射板：顺着移动方向把人弹出几格
+  PORTAL: 8, // 传送门：成对出现
+  BELT_E: 9, // 传送带：推着人往一个方向走
+  BELT_S: 10,
+  BELT_W: 11,
+  BELT_N: 12,
+  BRIDGE: 13, // 桥：水上能走的地方
 } as const;
 export type Tile = (typeof T)[keyof typeof T];
 
 export const TILE_NAMES: Record<number, string> = {
   0: "空地",
-  1: "砖墙",
-  2: "钢墙",
+  1: "软墙",
+  2: "硬墙",
   3: "草丛",
-  4: "水域",
+  4: "水",
   5: "冰面",
-  6: "补给点",
-  7: "镜面墙",
+  6: "补给箱",
+  7: "弹射板",
+  8: "传送门",
+  9: "传送带（向东）",
+  10: "传送带（向南）",
+  11: "传送带（向西）",
+  12: "传送带（向北）",
+  13: "桥",
 };
 
-export const BRICK_HP = 3;
+/** 打几下碎 */
+export const WALL_HP = 3;
+export const CRATE_HP = 2;
 
 export function isSolid(t: number): boolean {
-  return t === T.BRICK || t === T.STEEL || t === T.WATER || t === T.MIRROR;
+  return t === T.WALL || t === T.HARD || t === T.WATER || t === T.CRATE;
 }
 export function blocksBullet(t: number): boolean {
-  return t === T.BRICK || t === T.STEEL || t === T.MIRROR;
+  return t === T.WALL || t === T.HARD || t === T.CRATE;
 }
 export function blocksSight(t: number): boolean {
-  return t === T.BRICK || t === T.STEEL || t === T.GRASS || t === T.MIRROR;
+  return t === T.WALL || t === T.HARD || t === T.GRASS || t === T.CRATE;
+}
+export function isBelt(t: number): boolean {
+  return t >= T.BELT_E && t <= T.BELT_N;
+}
+/** 传送带方向 */
+export function beltDir(t: number): { x: number; y: number } {
+  return [{ x: 1, y: 0 }, { x: 0, y: 1 }, { x: -1, y: 0 }, { x: 0, y: -1 }][t - T.BELT_E] ?? { x: 0, y: 0 };
 }
 
 export interface GridLike {
@@ -44,7 +65,7 @@ export interface GridLike {
 export function tileAt(g: GridLike, x: number, y: number): number {
   const ix = Math.floor(x);
   const iy = Math.floor(y);
-  if (ix < 0 || iy < 0 || ix >= g.w || iy >= g.h) return T.STEEL;
+  if (ix < 0 || iy < 0 || ix >= g.w || iy >= g.h) return T.HARD;
   return g.tiles[iy * g.w + ix];
 }
 
@@ -85,7 +106,7 @@ export interface VisionSource {
   x: number;
   y: number;
   r: number;
-  /** 无视地形遮挡（雷达、全图照明） */
+  /** 无视地形遮挡（雷达） */
   xray?: boolean;
 }
 

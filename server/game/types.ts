@@ -1,6 +1,7 @@
 // 服务端对局内部数据结构。
 
 import type { WeaponId } from "../../shared/weapons.ts";
+import type { PersonalityId } from "../../shared/tactics.ts";
 
 export interface WeaponState {
   id: WeaponId;
@@ -19,6 +20,13 @@ export interface Slot {
   gotAt: number;
 }
 
+export interface ItemUse {
+  slot: number;
+  x?: number;
+  y?: number;
+  targetId?: string;
+}
+
 export interface Intent {
   mx: number;
   my: number;
@@ -26,42 +34,37 @@ export interface Intent {
   aimX: number;
   aimY: number;
   fire: boolean;
-  uses: { slot: number; x?: number; y?: number; targetId?: string }[];
-  switchWeapon: boolean;
+  uses: ItemUse[];
 }
 
 export interface NextPickMods {
   pickCount: number;
   rerolls: number;
-  minRarity: number; // 0 普通 1 稀有 2 史诗 3 传说
-  blind: boolean;
-  peek: boolean;
-  optionCount: number | null; // 诅咒：只给 2 张
-  hacked: boolean;
 }
 
 export interface Offer {
   round: number;
   kind: "weapon" | "item";
   options: string[];
-  hidden: boolean;
   picksLeft: number;
   rerolls: number;
   deadline: number;
   agentSuggestion: number | null;
-  hacked: boolean;
-  peek?: { targetId: string };
   chosen: string[];
 }
 
-export interface Player {
+export interface PlayerSetup {
   id: string;
   name: string;
   color: number;
-  agentName: string;
-  usesLLM: boolean;
-  /** Bot：Agent 的选卡建议直接生效，不等倒计时 */
-  autoPick?: boolean;
+  face: string;
+  /** 混战为 -1 */
+  team: number;
+  personality: PersonalityId;
+  isBot: boolean;
+}
+
+export interface Player extends PlayerSetup {
   x: number;
   y: number;
   vx: number;
@@ -73,54 +76,46 @@ export interface Player {
   diedAt: number;
   place: number;
   weapon: WeaponState;
-  second: WeaponState | null;
   passives: Record<string, number>;
   slots: (Slot | null)[];
-  element: "fire" | "ice" | "elec" | null;
   intent: Intent;
   // 状态
   shieldUntil: number;
   cloakUntil: number;
-  frozenUntil: number;
-  stunUntil: number;
-  slowUntil: number;
-  slowMul: number;
-  chill: number;
-  chillUntil: number;
-  burnUntil: number;
   invulnUntil: number;
   revealedUntil: number;
   radarUntil: number;
-  jammedUntil: number;
-  omniNext: boolean;
-  rushNext: boolean;
   totemUsed: boolean;
-  pull: { x: number; y: number; speed: number } | null;
+  /** 被弹射板弹飞 / 冲刺中 */
+  launch: { x: number; y: number; speed: number } | null;
   portalCd: number;
+  bounceCd: number;
   // 选卡
   offer: Offer | null;
   next: NextPickMods;
   optionCount: number;
-  // 补给点
-  supplyIdx: number;
-  supplyProgress: number;
-  // 直接操控
-  forceMove: { x: number; y: number; until: number } | null;
-  forceCd: number;
-  cmdCd: number;
   // 统计
   kills: number;
   damage: number;
+  crates: number;
+  /** 最远击杀距离 */
+  longestKill: number;
   hurtAt: number;
   lastHit: { by: string; x: number; y: number; t: number } | null;
-  droneRespawnAt: number;
+  /** 智能体当前想法（自己和队友可见） */
   thought: string;
+  /** 智能体喊出来的话（所有人可见） */
+  say: string;
+  sayUntil: number;
   lastFireSoundAt: number;
+  /** 进入缩圈阶段时还活着 */
+  aliveAtZone: boolean;
 }
 
 export interface Bullet {
   id: number;
   owner: string;
+  team: number;
   color: number;
   x: number;
   y: number;
@@ -131,9 +126,7 @@ export interface Bullet {
   bounces: number;
   pierce: number;
   hit: Set<string>;
-  kind: "shell" | "flame" | "missile" | "grapple" | "drill" | "freeze" | "turret" | "drone";
-  drilled: number;
-  elem: "fire" | "ice" | "elec" | null;
+  kind: "shell" | "missile" | "turret";
   splash: boolean;
   targetId: string | null;
   lifesteal: boolean;
@@ -141,20 +134,7 @@ export interface Bullet {
 
 export interface GameObject {
   id: number;
-  kind:
-    | "mine"
-    | "turret"
-    | "drone"
-    | "scout"
-    | "portal"
-    | "smoke"
-    | "slow_field"
-    | "tripwire"
-    | "mortar_mark"
-    | "dynamite"
-    | "decoy"
-    | "fake_blip"
-    | "intel_blip";
+  kind: "turret" | "smoke" | "mortar_mark" | "dynamite" | "pickup";
   owner: string;
   x: number;
   y: number;
@@ -181,6 +161,6 @@ export type AgentEvent =
   | { type: "item_got"; itemId: string }
   | { type: "pick_start"; kind: "weapon" | "item" }
   | { type: "low_hp" }
-  | { type: "chat"; from: string; text: string }
-  | { type: "intel"; text: string }
-  | { type: "forced"; x: number; y: number };
+  | { type: "zone" }
+  | { type: "ally_hurt"; id: string; by: string | null }
+  | { type: "intel"; text: string };

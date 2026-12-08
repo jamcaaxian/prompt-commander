@@ -1,4 +1,4 @@
-// 服务器入口：提供网页（dist/client）和 WebSocket（/ws）。在局域网内所有人用浏览器打开同一个地址即可联机。
+// 服务器入口：网页（dist/client）、HTTP 接口（/api）和 WebSocket（/ws）。局域网里所有人用浏览器打开同一个地址就能联机。
 
 import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
@@ -7,7 +7,9 @@ import { extname, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
 import { DEFAULT_PORT } from "../shared/constants.ts";
-import { Room } from "./room.ts";
+import { Db } from "./db.ts";
+import { Lobby } from "./lobby.ts";
+import { handleApi } from "./api.ts";
 
 const port = Number(process.env.PORT) || DEFAULT_PORT;
 const root = resolve(fileURLToPath(new URL("../dist/client", import.meta.url)));
@@ -21,7 +23,13 @@ const MIME: Record<string, string> = {
   ".ico": "image/x-icon",
   ".json": "application/json",
   ".woff2": "font/woff2",
+  ".mp3": "audio/mpeg",
+  ".ogg": "audio/ogg",
+  ".webp": "image/webp",
 };
+
+const db = new Db();
+const lobby = new Lobby(db);
 
 function lanUrls(): string[] {
   const out: string[] = [];
@@ -36,6 +44,10 @@ function lanUrls(): string[] {
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? "/", "http://x");
+    if (url.pathname.startsWith("/api/")) {
+      await handleApi(req, res, url.pathname, { db, userChanged: (id) => lobby.userChanged(id) });
+      return;
+    }
     let path = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, "");
     if (path === "/" || path === "\\") path = "/index.html";
     let file = join(root, path);
@@ -64,12 +76,19 @@ const server = createServer(async (req, res) => {
 });
 
 const urls = lanUrls();
-const room = new Room(urls);
-const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 2 * 1024 * 1024 });
-wss.on("connection", (ws) => room.connect(ws));
+const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 256 * 1024 });
+wss.on("connection", (ws) => lobby.connect(ws));
 
 server.listen(port, "0.0.0.0", () => {
   console.log("Prompt Commander 服务器已启动");
   console.log(`  本机：   http://localhost:${port}`);
   for (const u of urls) console.log(`  局域网： ${u}   ← 把这个地址发给朋友`);
+  if (db.userCount() === 0) console.log("  还没有账号：第一个注册的人自动成为管理员（可以配置大模型）");
 });
+
+for (const sig of ["SIGINT", "SIGTERM"] as const) {
+  process.on(sig, () => {
+    db.close();
+    process.exit(0);
+  });
+}

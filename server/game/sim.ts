@@ -1,27 +1,22 @@
-// 服务端权威对局模拟：移动、武器、子弹、物件、迷雾、选卡、计时与加时。
+// 服务端权威对局模拟：移动与地图机关、武器、子弹、道具、迷雾、组队、选卡、缩圈。
 
 import {
-  DT, PICK_INTERVAL, PICK_WINDOW, WEAPON_PICK_WINDOW, PLAYER_RADIUS, PLAYER_SPEED, PLAYER_MAX_HP,
-  VISION_RADIUS, GRASS_REVEAL_DIST, BASE_ACTIVE_SLOTS, OVERTIME_DRAIN, REGULAR_TIME,
+  DT, PICK_INTERVAL, PICK_WINDOW, WEAPON_PICK_WINDOW, PLAYER_RADIUS, PLAYER_SPEED, PLAYER_MAX_HP, VISION_RADIUS,
+  GRASS_REVEAL_DIST, BASE_ACTIVE_SLOTS, REGULAR_TIME, ZONE_SHRINK_TIME, ZONE_MIN_RADIUS, ZONE_DPS_BASE, ZONE_DPS_STEP,
 } from "../../shared/constants.ts";
-import { T, isSolid, blocksBullet, tileAt, computeVisibleTiles, BRICK_HP, type VisionSource } from "../../shared/tiles.ts";
+import { T, isSolid, blocksBullet, tileAt, computeVisibleTiles, isBelt, beltDir, WALL_HP, CRATE_HP, type VisionSource } from "../../shared/tiles.ts";
 import { WEAPONS, WEAPON_IDS, MAX_WEAPON_LEVEL, type WeaponId } from "../../shared/weapons.ts";
 import { ITEMS, ITEM_LIST, type Rarity } from "../../shared/items.ts";
+import type { GameMode } from "../../shared/constants.ts";
 import type {
-  Snapshot, PlayerView, SelfView, BulletView, ObjectView, EffectView, LogEntry, PickOffer, Standing, GameInit,
+  Snapshot, PlayerView, SelfView, BulletView, ObjectView, EffectView, LogEntry, PickOffer, Standing, GameInit, MapTheme, ZoneView,
 } from "../../shared/protocol.ts";
+import type { TacticId } from "../../shared/tactics.ts";
 import { generateMap, mulberry32, type GameMap } from "./map.ts";
-import type { Player, Bullet, GameObject, Sound, AgentEvent, WeaponState, Offer, Intent } from "./types.ts";
+import type { Player, PlayerSetup, Bullet, GameObject, Sound, AgentEvent, WeaponState, Offer, Intent } from "./types.ts";
 import { applyPassive, useActive } from "./items.ts";
 
-export interface PlayerSetup {
-  id: string;
-  name: string;
-  color: number;
-  agentName: string;
-  usesLLM: boolean;
-  autoPick?: boolean;
-}
+export type { PlayerSetup } from "./types.ts";
 
 export interface Controller {
   /** 每 tick 调用，写入 p.intent */
@@ -29,17 +24,26 @@ export interface Controller {
   onEvent?(game: Game, p: Player, ev: AgentEvent): void;
   /** 选卡开始时调用，可异步给出建议 */
   onOffer?(game: Game, p: Player, offer: Offer): void;
-  /** 玩家指令 */
-  onCommand?(game: Game, p: Player, text: string, rush: boolean): void;
-  stats?(): { llmCalls: number; tokensIn: number; tokensOut: number };
+  /** 当前目标（追踪弹用） */
+  currentTarget?(): string | null;
+  /** 给玩家自己看的智能体状态 */
+  selfInfo?(): { tactic: TacticId | null; byPlayer: boolean; moveTarget: { x: number; y: number } | null };
+  stats?(): { llmCalls: number; says?: number; tacticsUsed?: number };
   thoughts?(): LogEntry[];
   dispose?(): void;
+}
+
+export interface GameOptions {
+  seed?: number;
+  regularTime?: number;
+  mode?: GameMode;
+  theme?: MapTheme;
 }
 
 const RARITY_ORDER: Rarity[] = ["common", "rare", "epic", "legendary"];
 
 export function emptyIntent(aim = 0): Intent {
-  return { mx: 0, my: 0, aim, aimX: 0, aimY: 0, fire: false, uses: [], switchWeapon: false };
+  return { mx: 0, my: 0, aim, aimX: 0, aimY: 0, fire: false, uses: [] };
 }
 
 function newWeapon(id: WeaponId): WeaponState {
@@ -55,6 +59,8 @@ export function angleDiff(a: number, b: number): number {
 
 export class Game {
   map: GameMap;
+  mode: GameMode;
+  teams: boolean;
   t: number;
   phase: Snapshot["phase"] = "weapon_pick";
   regularTime: number;
@@ -65,57 +71,58 @@ export class Game {
   effects: EffectView[] = [];
   tileChanges: [number, number][] = [];
   controllers = new Map<string, Controller>();
-  logs: { entry: LogEntry; to: string | "all" }[] = [];
+  logs: { entry: LogEntry; to: string | "all" | `team:${number}` }[] = [];
   rnd: () => number;
   nextId = 1;
-  flareUntil = -1e9;
   pickRound = 0;
-  supplyCd: number[];
-  deathOrder: string[] = [];
   ended = false;
-  startedWith: number;
-  chat: { t: number; from: string; text: string }[] = [];
+  winnerTeam: number | null = null;
+  zone: { x: number; y: number; r0: number; startT: number } | null = null;
+  private crateRespawn = new Map<number, number>();
+  private teamOut = new Map<number, number>(); // 队伍 -> 全灭时间
   private lastUseError = new Map<string, { text: string; t: number }>();
-  /** 每个玩家上一 tick 看得到的敌人（用于「发现新敌人」事件） */
   private seenPrev = new Map<string, Set<string>>();
-  private visCache = new Map<string, { mask: Uint8Array; sources: VisionSource[] }>();
+  visCache = new Map<string, { mask: Uint8Array; sources: VisionSource[] }>();
 
-  constructor(setups: PlayerSetup[], opts: { seed?: number; regularTime?: number } = {}) {
+  constructor(setups: PlayerSetup[], opts: GameOptions = {}) {
     const seed = opts.seed || Math.floor(Math.random() * 1e9);
     this.rnd = mulberry32(seed ^ 0x5bd1e995);
-    this.map = generateMap(setups.length, seed);
+    this.mode = opts.mode ?? "ffa";
+    this.teams = this.mode !== "ffa";
+    const theme = opts.theme ?? (["candy", "island", "factory"] as MapTheme[])[seed % 3];
+    this.map = generateMap({ players: setups.length, teams: this.teams, theme, seed });
     this.regularTime = opts.regularTime ?? REGULAR_TIME;
     this.t = -WEAPON_PICK_WINDOW;
-    this.supplyCd = this.map.supplies.map(() => 0);
-    this.startedWith = setups.length;
+    // 出生点：组队按队伍分，混战打乱
     const spawns = [...this.map.spawns];
-    // 打乱出生点
     for (let i = spawns.length - 1; i > 0; i--) {
       const j = Math.floor(this.rnd() * (i + 1));
       [spawns[i], spawns[j]] = [spawns[j], spawns[i]];
     }
-    setups.forEach((s, i) => {
-      const sp = spawns[i % spawns.length];
+    const used = new Set<number>();
+    for (const s of setups) {
+      const team = this.teams ? s.team : -1;
+      let idx = spawns.findIndex((sp, i) => !used.has(i) && (!this.teams || sp.team === team));
+      if (idx < 0) idx = spawns.findIndex((_, i) => !used.has(i));
+      if (idx < 0) idx = 0;
+      used.add(idx);
+      const sp = spawns[idx];
       const c = this.map.w / 2;
       const aim = Math.atan2(c - sp.y, c - sp.x);
-      const p: Player = {
+      this.players.push({
         ...s,
+        team,
         x: sp.x, y: sp.y, vx: 0, vy: 0, aim,
         hp: PLAYER_MAX_HP, maxHp: PLAYER_MAX_HP, alive: true, diedAt: 0, place: 0,
-        weapon: newWeapon("cannon"), second: null, passives: {}, slots: [null, null, null], element: null,
+        weapon: newWeapon("cannon"), passives: {}, slots: [null, null, null],
         intent: emptyIntent(aim),
-        shieldUntil: -1e9, cloakUntil: -1e9, frozenUntil: -1e9, stunUntil: -1e9, slowUntil: -1e9, slowMul: 1, chill: 0, chillUntil: -1e9,
-        burnUntil: -1e9, invulnUntil: -1e9, revealedUntil: -1e9, radarUntil: -1e9, jammedUntil: -1e9, omniNext: false, rushNext: false,
-        totemUsed: false, pull: null, portalCd: 0,
-        offer: null,
-        next: { pickCount: 1, rerolls: 0, minRarity: 0, blind: false, peek: false, optionCount: null, hacked: false },
-        optionCount: 3,
-        supplyIdx: -1, supplyProgress: 0,
-        forceMove: null, forceCd: 0, cmdCd: 0,
-        kills: 0, damage: 0, hurtAt: -99, lastHit: null, droneRespawnAt: 0, thought: "", lastFireSoundAt: -99,
-      };
-      this.players.push(p);
-    });
+        shieldUntil: -1e9, cloakUntil: -1e9, invulnUntil: -1e9, revealedUntil: -1e9, radarUntil: -1e9,
+        totemUsed: false, launch: null, portalCd: 0, bounceCd: 0,
+        offer: null, next: { pickCount: 1, rerolls: 0 }, optionCount: 3,
+        kills: 0, damage: 0, crates: 0, longestKill: 0, hurtAt: -99, lastHit: null,
+        thought: "", say: "", sayUntil: -1, lastFireSoundAt: -99, aliveAtZone: false,
+      });
+    }
   }
 
   // ---------------- 工具函数 ----------------
@@ -129,6 +136,13 @@ export class Game {
   alivePlayers(): Player[] {
     return this.players.filter((p) => p.alive);
   }
+  /** 同一队（或就是自己）；混战里只有自己算 */
+  allies(a: Player, b: Player): boolean {
+    return a.id === b.id || (this.teams && a.team === b.team);
+  }
+  teammates(p: Player): Player[] {
+    return this.players.filter((o) => o !== p && this.allies(p, o));
+  }
   tile(x: number, y: number): number {
     return tileAt(this.map, x, y);
   }
@@ -137,11 +151,15 @@ export class Game {
     const i = iy * this.map.w + ix;
     if (this.map.tiles[i] === t) return;
     this.map.tiles[i] = t;
-    this.map.hp[i] = t === T.BRICK ? BRICK_HP : 0;
+    this.map.hp[i] = t === T.WALL ? WALL_HP : t === T.CRATE ? CRATE_HP : 0;
     this.tileChanges.push([i, t]);
   }
-  log(text: string, kind: LogEntry["kind"] = "event", to: string | "all" = "all", who?: string): void {
+  log(text: string, kind: LogEntry["kind"] = "event", to: Game["logs"][number]["to"] = "all", who?: string): void {
     this.logs.push({ entry: { t: Math.max(0, this.t), kind, text, who }, to });
+  }
+  /** 只给这个人和他的队友看的日志 */
+  logTeam(p: Player, text: string, kind: LogEntry["kind"]): void {
+    this.log(text, kind, this.teams ? `team:${p.team}` : p.id, p.id);
   }
   emit(p: Player, ev: AgentEvent): void {
     this.controllers.get(p.id)?.onEvent?.(this, p, ev);
@@ -155,8 +173,11 @@ export class Game {
   hasPassive(p: Player, id: string): number {
     return p.passives[id] ?? 0;
   }
-  slotCount(p: Player): number {
-    return BASE_ACTIVE_SLOTS + this.hasPassive(p, "hoard");
+  /** 智能体喊一句话（头顶气泡，所有看得见的人都能看到） */
+  shout(p: Player, text: string): void {
+    p.say = text.slice(0, 40);
+    p.sayUntil = this.t + 3.5;
+    this.log(`${p.name}：${p.say}`, "say", "all", p.id);
   }
 
   smokeAt = (x: number, y: number): boolean => {
@@ -168,26 +189,24 @@ export class Game {
     return VISION_RADIUS + 2 * this.hasPassive(p, "eagle");
   }
 
-  visionSources(p: Player): VisionSource[] {
-    if (this.t < this.flareUntil) return [{ x: this.map.w / 2, y: this.map.h / 2, r: this.map.w * 2, xray: true }];
+  /** 一个人自己的视野来源 */
+  ownSources(p: Player): VisionSource[] {
     const out: VisionSource[] = [];
-    if (p.alive) out.push({ x: p.x, y: p.y, r: this.visionRadius(p) });
-    if (p.alive && this.t < p.radarUntil) out.push({ x: p.x, y: p.y, r: 15, xray: true });
-    for (const o of this.objects) {
-      if (o.owner !== p.id) continue;
-      if (o.kind === "scout") out.push({ x: o.x, y: o.y, r: 6 });
-      if (o.kind === "turret") out.push({ x: o.x, y: o.y, r: 5 });
-      if (o.kind === "drone") out.push({ x: o.x, y: o.y, r: 4 });
-    }
+    if (!p.alive) return out;
+    out.push({ x: p.x, y: p.y, r: this.visionRadius(p) });
+    if (this.t < p.radarUntil) out.push({ x: p.x, y: p.y, r: 15, xray: true });
+    for (const o of this.objects) if (o.owner === p.id && o.kind === "turret") out.push({ x: o.x, y: o.y, r: 5 });
     return out;
   }
 
+  /** 视野（组队时和队友共享） */
   visibility(p: Player): { mask: Uint8Array; sources: VisionSource[] } {
-    let v = this.visCache.get(p.id);
+    const key = this.teams ? `team${p.team}` : p.id;
+    let v = this.visCache.get(key);
     if (!v) {
-      const sources = this.visionSources(p);
+      const sources = this.teams ? this.players.filter((o) => this.allies(p, o)).flatMap((o) => this.ownSources(o)) : this.ownSources(p);
       v = { sources, mask: computeVisibleTiles(this.map, sources, this.smokeAt) };
-      this.visCache.set(p.id, v);
+      this.visCache.set(key, v);
     }
     return v;
   }
@@ -199,25 +218,23 @@ export class Game {
     return this.visibility(viewer).mask[iy * this.map.w + ix] === 1;
   }
 
-  /** viewer 是否能看到 target（迷雾、草丛、隐身规则都在这里） */
+  /** viewer 这一方能不能看到 target（迷雾、草丛、隐身规则都在这里） */
   canSee(viewer: Player, target: Player): boolean {
     if (!target.alive) return false;
-    if (viewer.id === target.id) return true;
-    if (this.t < this.flareUntil || this.t < target.revealedUntil) return true;
-    if (this.t < viewer.radarUntil && viewer.alive && Math.hypot(viewer.x - target.x, viewer.y - target.y) <= 15) return true;
+    if (this.allies(viewer, target)) return true;
+    if (this.t < target.revealedUntil) return true;
+    const eyes = this.teams ? this.players.filter((o) => o.alive && this.allies(viewer, o)) : [viewer];
+    if (eyes.some((e) => this.t < e.radarUntil && Math.hypot(e.x - target.x, e.y - target.y) <= 15)) return true;
     if (!this.tileVisible(viewer, target.x, target.y)) return false;
-    const thermal = this.hasPassive(viewer, "thermal") > 0;
-    if (this.t < target.cloakUntil && !thermal) return false;
-    if (this.tile(target.x, target.y) === T.GRASS && !thermal) {
-      const reveal = this.hasPassive(target, "grass_master") ? 0.9 : GRASS_REVEAL_DIST;
-      const d = viewer.alive ? Math.hypot(viewer.x - target.x, viewer.y - target.y) : 99;
-      if (d > reveal) return false;
+    if (this.t < target.cloakUntil) return false;
+    if (this.tile(target.x, target.y) === T.GRASS) {
+      if (!eyes.some((e) => Math.hypot(e.x - target.x, e.y - target.y) <= GRASS_REVEAL_DIST)) return false;
     }
     return true;
   }
 
   visibleEnemies(p: Player): Player[] {
-    return this.players.filter((o) => o.id !== p.id && this.canSee(p, o));
+    return this.players.filter((o) => !this.allies(p, o) && this.canSee(p, o));
   }
 
   // ---------------- 主循环 ----------------
@@ -227,14 +244,12 @@ export class Game {
     this.t += DT;
     this.visCache.clear();
     this.effects = [];
-    // 阶段推进
     if (this.phase === "weapon_pick") {
       if (this.t >= 0) {
         for (const p of this.players) if (p.offer) this.resolveOfferTimeout(p);
         this.phase = "battle";
         this.log("战斗开始！", "system");
       } else if (this.players.every((p) => !p.offer) && this.t > -WEAPON_PICK_WINDOW + 1) {
-        // 所有人都选好了：提前开战
         this.t = 0;
         this.phase = "battle";
         this.log("所有人都选好了武器，战斗开始！", "system");
@@ -244,11 +259,7 @@ export class Game {
       if (this.t <= -WEAPON_PICK_WINDOW + DT * 1.5) this.startWeaponPick();
       return;
     }
-    if (this.phase === "battle" && this.t >= this.regularTime) {
-      this.phase = "overtime";
-      this.log("常规时间结束！进入加时：每秒扣除最大血量的 1%。", "system");
-    }
-    // 道具轮
+    if (this.phase === "battle" && this.t >= this.regularTime) this.startZone();
     const round = Math.floor(this.t / PICK_INTERVAL);
     if (round > this.pickRound) {
       this.pickRound = round;
@@ -257,36 +268,21 @@ export class Game {
     for (const p of this.players) if (p.offer && this.t >= p.offer.deadline) this.resolveOfferTimeout(p);
 
     const alive = this.alivePlayers();
-    // 控制器写入意图
     for (const p of alive) {
       p.intent.uses = [];
-      p.intent.switchWeapon = false;
-      p.forceCd = Math.max(0, p.forceCd - DT);
-      p.cmdCd = Math.max(0, p.cmdCd - DT);
       const c = this.controllers.get(p.id);
       try {
         c?.tick(this, p);
       } catch (e) {
-        this.log(`Agent 运行出错：${(e as Error).message}`, "error", p.id);
-      }
-      if (p.forceMove) {
-        const dx = p.forceMove.x - p.x;
-        const dy = p.forceMove.y - p.y;
-        const d = Math.hypot(dx, dy);
-        if (d < 0.3 || this.t > p.forceMove.until) p.forceMove = null;
-        else {
-          p.intent.mx = dx / d;
-          p.intent.my = dy / d;
-        }
+        this.log(`智能体运行出错：${(e as Error).message}`, "error", p.id);
       }
     }
     for (const p of alive) this.movePlayer(p);
-    for (const p of alive) this.updateWeapons(p);
+    for (const p of alive) this.updateWeapon(p);
     for (const p of alive) {
       for (const u of p.intent.uses) {
         const err = useActive(this, p, u.slot, u);
         if (err) {
-          // 同一句失败提示 8 秒内只说一次，免得 Agent 反复尝试时刷屏
           const last = this.lastUseError.get(p.id);
           if (!last || last.text !== err || this.t - last.t > 8) {
             this.lastUseError.set(p.id, { text: err, t: this.t });
@@ -299,98 +295,24 @@ export class Game {
     }
     this.updateBullets();
     this.updateObjects();
-    this.updateStatuses();
-    this.updateSupplies();
+    this.updateCrates();
+    this.updateZone();
     this.updateSeen();
     this.sounds = this.sounds.filter((s) => this.t - s.t < 4);
-    this.chat = this.chat.filter((c) => this.t - c.t < 20);
     this.resolveDeaths();
   }
 
-  // ---------------- 移动 ----------------
+  // ---------------- 移动与地图机关 ----------------
 
   speedOf(p: Player): number {
     let s = PLAYER_SPEED * (1 + 0.15 * this.hasPassive(p, "engine"));
-    if (this.t < p.slowUntil) s *= p.slowMul;
-    if (this.t < p.chillUntil) s *= Math.max(0.3, 1 - 0.15 * p.chill);
-    if (this.inSlowField(p)) s *= 0.5;
     if (p.weapon.id === "sniper" && p.weapon.charge > 0) s *= 0.5;
     return s;
-  }
-
-  inSlowField(p: Player): boolean {
-    return this.objects.some((o) => o.kind === "slow_field" && o.owner !== p.id && Math.hypot(o.x - p.x, o.y - p.y) < o.r);
   }
 
   collides(x: number, y: number, r = PLAYER_RADIUS): boolean {
     for (const [ox, oy] of [[-r, -r], [r, -r], [-r, r], [r, r]]) if (isSolid(this.tile(x + ox, y + oy))) return true;
     return false;
-  }
-
-  movePlayer(p: Player): void {
-    if (p.pull) {
-      const dx = p.pull.x - p.x;
-      const dy = p.pull.y - p.y;
-      const d = Math.hypot(dx, dy);
-      const stepLen = p.pull.speed * DT;
-      if (d <= stepLen) {
-        this.tryMove(p, dx, dy);
-        p.pull = null;
-      } else if (!this.tryMove(p, (dx / d) * stepLen, (dy / d) * stepLen)) p.pull = null;
-      return;
-    }
-    if (this.t < p.frozenUntil || this.t < p.stunUntil) {
-      p.vx = p.vy = 0;
-      return;
-    }
-    let mx = p.intent.mx;
-    let my = p.intent.my;
-    const m = Math.hypot(mx, my);
-    if (m > 1) {
-      mx /= m;
-      my /= m;
-    }
-    const sp = this.speedOf(p);
-    const onIce = this.tile(p.x, p.y) === T.ICE;
-    if (onIce) {
-      // 冰面：有惯性
-      p.vx += (mx * sp - p.vx) * Math.min(1, DT * 1.5);
-      p.vy += (my * sp - p.vy) * Math.min(1, DT * 1.5);
-    } else {
-      p.vx = mx * sp;
-      p.vy = my * sp;
-    }
-    const okx = this.tryMove(p, p.vx * DT, 0);
-    const oky = this.tryMove(p, 0, p.vy * DT);
-    if (!okx) p.vx = 0;
-    if (!oky) p.vy = 0;
-    // 玩家之间互相推开
-    for (const o of this.players) {
-      if (o === p || !o.alive) continue;
-      const dx = p.x - o.x;
-      const dy = p.y - o.y;
-      const d = Math.hypot(dx, dy);
-      const min = PLAYER_RADIUS * 2;
-      if (d < min && d > 0.0001) {
-        const push = (min - d) / 2;
-        this.tryMove(p, (dx / d) * push, (dy / d) * push);
-      }
-    }
-    // 传送门
-    if (p.portalCd > 0) p.portalCd -= DT;
-    else {
-      for (const o of this.objects) {
-        if (o.kind !== "portal" || Math.hypot(o.x - p.x, o.y - p.y) > 0.55) continue;
-        const other = this.objects.find((q) => q.kind === "portal" && q.id === o.data.pair);
-        if (other) {
-          this.effect({ kind: "teleport", x: p.x, y: p.y, x2: other.x, y2: other.y });
-          p.x = other.x;
-          p.y = other.y;
-          p.portalCd = 1.2;
-          break;
-        }
-      }
-    }
   }
 
   tryMove(p: { x: number; y: number }, dx: number, dy: number): boolean {
@@ -402,9 +324,94 @@ export class Game {
     return true;
   }
 
+  movePlayer(p: Player): void {
+    p.portalCd = Math.max(0, p.portalCd - DT);
+    p.bounceCd = Math.max(0, p.bounceCd - DT);
+    if (p.launch) {
+      const dx = p.launch.x - p.x;
+      const dy = p.launch.y - p.y;
+      const d = Math.hypot(dx, dy);
+      const stepLen = p.launch.speed * DT;
+      if (d <= stepLen) {
+        this.tryMove(p, dx, dy);
+        p.launch = null;
+      } else if (!this.tryMove(p, (dx / d) * stepLen, (dy / d) * stepLen)) p.launch = null;
+      this.tileEffects(p);
+      return;
+    }
+    let mx = p.intent.mx;
+    let my = p.intent.my;
+    const m = Math.hypot(mx, my);
+    if (m > 1) {
+      mx /= m;
+      my /= m;
+    }
+    const sp = this.speedOf(p);
+    const here = this.tile(p.x, p.y);
+    if (here === T.ICE) {
+      // 冰面：有惯性
+      p.vx += (mx * sp - p.vx) * Math.min(1, DT * 1.5);
+      p.vy += (my * sp - p.vy) * Math.min(1, DT * 1.5);
+    } else {
+      p.vx = mx * sp;
+      p.vy = my * sp;
+    }
+    let ex = 0;
+    let ey = 0;
+    if (isBelt(here)) {
+      const d = beltDir(here);
+      ex = d.x * 2.4;
+      ey = d.y * 2.4;
+    }
+    const okx = this.tryMove(p, (p.vx + ex) * DT, 0);
+    const oky = this.tryMove(p, 0, (p.vy + ey) * DT);
+    if (!okx) p.vx = 0;
+    if (!oky) p.vy = 0;
+    // 人和人之间互相推开
+    for (const o of this.players) {
+      if (o === p || !o.alive) continue;
+      const dx = p.x - o.x;
+      const dy = p.y - o.y;
+      const d = Math.hypot(dx, dy);
+      const min = PLAYER_RADIUS * 2;
+      if (d < min && d > 0.0001) {
+        const push = (min - d) / 2;
+        this.tryMove(p, (dx / d) * push, (dy / d) * push);
+      }
+    }
+    this.tileEffects(p);
+  }
+
+  /** 踩到弹射板、传送门 */
+  tileEffects(p: Player): void {
+    const ix = Math.floor(p.x);
+    const iy = Math.floor(p.y);
+    const i = iy * this.map.w + ix;
+    const t = this.map.tiles[i];
+    if (t === T.BOUNCE && p.bounceCd <= 0 && !p.launch) {
+      let a = Math.atan2(p.vy, p.vx);
+      if (Math.hypot(p.vx, p.vy) < 0.3) a = p.aim;
+      p.launch = { x: p.x + Math.cos(a) * 4.5, y: p.y + Math.sin(a) * 4.5, speed: 13 };
+      p.bounceCd = 1;
+      this.effect({ kind: "bounce", x: ix + 0.5, y: iy + 0.5, color: p.color });
+      this.sound(p.x, p.y, "弹射", p.id);
+    }
+    if (t === T.PORTAL && p.portalCd <= 0) {
+      const j = this.map.portalPair.get(i);
+      if (j !== undefined) {
+        const tx = (j % this.map.w) + 0.5;
+        const ty = Math.floor(j / this.map.w) + 0.5;
+        this.effect({ kind: "teleport", x: p.x, y: p.y, x2: tx, y2: ty, color: p.color });
+        p.x = tx;
+        p.y = ty;
+        p.launch = null;
+        p.portalCd = 1.5;
+      }
+    }
+  }
+
   teleport(p: Player, x: number, y: number): boolean {
     if (this.collides(x, y)) {
-      // 找附近空位
       for (let r = 0.5; r <= 2; r += 0.5)
         for (let a = 0; a < Math.PI * 2; a += Math.PI / 4) {
           const tx = x + Math.cos(a) * r;
@@ -429,49 +436,34 @@ export class Game {
     if (this.hasPassive(p, "berserk") && p.hp < p.maxHp * 0.3) d *= 1.4;
     return d;
   }
-  weaponRange(p: Player, w: WeaponState): number {
-    return WEAPONS[w.id].range * Math.pow(1.3, Math.min(3, this.hasPassive(p, "barrel")));
+  weaponRange(_p: Player, w: WeaponState): number {
+    return WEAPONS[w.id].range;
   }
   weaponCooldown(p: Player, w: WeaponState): number {
     return WEAPONS[w.id].cooldown * Math.pow(0.9, w.level - 1) * Math.pow(0.8, this.hasPassive(p, "reload"));
   }
 
-  updateWeapons(p: Player): void {
+  updateWeapon(p: Player): void {
     const it = p.intent;
     p.aim = it.aim;
-    if (it.switchWeapon && p.second) {
-      const tmp = p.weapon;
-      p.weapon = p.second;
-      p.second = tmp;
-      this.log(`${p.name} 切换到 ${WEAPONS[p.weapon.id].name}`, "action", p.id, p.id);
-    }
-    const disabled = this.t < p.frozenUntil || this.t < p.stunUntil;
-    const fused = this.hasPassive(p, "fusion") > 0;
-    for (const w of [p.weapon, p.second]) {
-      if (!w) continue;
-      w.cd = Math.max(0, w.cd - DT);
-      if (w.id === "laser" && !(it.fire && w === p.weapon)) w.heat = Math.max(0, w.heat - 50 * DT);
-    }
-    // 无人机舱：主武器或融合时维持无人机
-    for (const w of [p.weapon, fused ? p.second : null]) if (w && w.id === "drone") this.maintainDrones(p, w);
-    if (!it.fire || disabled) {
-      p.weapon.charge = 0;
+    const w = p.weapon;
+    w.cd = Math.max(0, w.cd - DT);
+    if (w.id === "laser" && !it.fire) w.heat = Math.max(0, w.heat - 50 * DT);
+    if (!it.fire || p.launch) {
+      w.charge = 0;
       return;
     }
-    this.fireWeapon(p, p.weapon);
-    if (fused && p.second) this.fireWeapon(p, p.second);
+    this.fireWeapon(p, w);
   }
 
   fireWeapon(p: Player, w: WeaponState): void {
     const def = WEAPONS[w.id];
-    if (w.id === "drone") return; // 本体不能开火
     if (w.id === "laser") {
       if (this.t < w.overheatUntil) return;
       w.heat += 33 * DT;
       if (w.heat >= 100) {
         w.heat = 0;
         w.overheatUntil = this.t + 2;
-        this.log(`${p.name} 的激光过热了`, "event", p.id);
       }
       this.fireLaser(p, w);
       if (this.t - p.lastFireSoundAt > 0.5) {
@@ -498,6 +490,7 @@ export class Game {
     const range = this.weaponRange(p, w);
     const a = p.aim;
     const twin = this.hasPassive(p, "twin");
+    this.effect({ kind: "muzzle", x: p.x + Math.cos(a) * 0.5, y: p.y + Math.sin(a) * 0.5, r: a, color: p.color });
     switch (w.id) {
       case "mortar": {
         const dx = p.intent.aimX - p.x;
@@ -507,32 +500,16 @@ export class Game {
         const ty = p.y + Math.sin(a) * d;
         for (let k = 0; k <= twin; k++) {
           const off = k === 0 ? 0 : 0.8 * k;
-          this.addObject({ kind: "mortar_mark", owner: p.id, x: tx + Math.cos(a + Math.PI / 2) * off, y: ty + Math.sin(a + Math.PI / 2) * off, r: 1.5, until: this.t + 0.8, hp: 0, cd: 0, data: { dmg, color: p.color } });
+          this.addObject({
+            kind: "mortar_mark", owner: p.id, x: tx + Math.cos(a + Math.PI / 2) * off, y: ty + Math.sin(a + Math.PI / 2) * off,
+            r: 1.5, until: this.t + 0.8, hp: 0, cd: 0, data: { dmg },
+          });
         }
-        return;
-      }
-      case "mines": {
-        const max = 5 + 2 * (w.level - 1);
-        const mine = this.objects.filter((o) => o.kind === "mine" && o.owner === p.id);
-        if (mine.length >= max) this.removeObject(mine[0]);
-        const dx = p.intent.aimX - p.x;
-        const dy = p.intent.aimY - p.y;
-        const d = Math.min(range, Math.hypot(dx, dy));
-        let mx = p.x + Math.cos(a) * d;
-        let my = p.y + Math.sin(a) * d;
-        if (isSolid(this.tile(mx, my))) {
-          mx = p.x;
-          my = p.y;
-        }
-        this.addObject({ kind: "mine", owner: p.id, x: mx, y: my, r: 0.7, until: Infinity, hp: 1, cd: 0.6, data: { dmg } });
         return;
       }
       case "shotgun": {
         const n = 5 + 2 * (w.level - 1);
-        for (let i = 0; i < n; i++) {
-          const aa = a + (i / (n - 1) - 0.5) * 0.55;
-          this.spawnBullet(p, w, aa, dmg, range, 0);
-        }
+        for (let i = 0; i < n; i++) this.spawnBullet(p, w, a + (i / (n - 1) - 0.5) * 0.55, dmg, range, 0);
         return;
       }
       case "mg": {
@@ -551,25 +528,20 @@ export class Game {
     const def = WEAPONS[w.id];
     const ox = Math.cos(a + Math.PI / 2) * offset;
     const oy = Math.sin(a + Math.PI / 2) * offset;
-    const kindMap: Partial<Record<WeaponId, Bullet["kind"]>> = {
-      flame: "flame", missile: "missile", grapple: "grapple", drill: "drill", freeze: "freeze",
-    };
-    const b: Bullet = {
-      id: this.id(), owner: p.id, color: p.color,
+    this.bullets.push({
+      id: this.id(), owner: p.id, team: p.team, color: p.color,
       x: p.x + Math.cos(a) * 0.5 + ox, y: p.y + Math.sin(a) * 0.5 + oy,
       vx: Math.cos(a) * def.speed, vy: Math.sin(a) * def.speed,
       dmg, range, bounces: w.id === "bounce" ? 2 + (w.level - 1) : 0,
-      pierce: this.hasPassive(p, "pierce"), hit: new Set(), kind: kindMap[w.id] ?? "shell",
-      drilled: 0, elem: p.element, splash: this.hasPassive(p, "explosive") > 0,
+      pierce: this.hasPassive(p, "pierce"), hit: new Set(), kind: w.id === "missile" ? "missile" : "shell",
+      splash: this.hasPassive(p, "explosive") > 0,
       targetId: w.id === "missile" ? this.missileTarget(p) : null,
       lifesteal: this.hasPassive(p, "lifesteal") > 0,
-    };
-    this.bullets.push(b);
+    });
   }
 
   missileTarget(p: Player): string | null {
-    const ctl = this.controllers.get(p.id) as (Controller & { currentTarget?: () => string | null }) | undefined;
-    const t = ctl?.currentTarget?.();
+    const t = this.controllers.get(p.id)?.currentTarget?.();
     if (t) return t;
     let best: Player | null = null;
     let bd = Infinity;
@@ -594,54 +566,47 @@ export class Game {
     for (let d = 0.5; d <= range; d += 0.1) {
       const x = p.x + cx * d;
       const y = p.y + cy * d;
-      if (blocksBullet(this.tile(x, y))) {
+      const t = this.tile(x, y);
+      if (blocksBullet(t)) {
         end = d;
+        if (t === T.CRATE || t === T.WALL) this.hitTile(Math.floor(x), Math.floor(y), DT * 1.5, p);
         break;
       }
-      const target = this.players.find((o) => o.alive && o !== p && Math.hypot(o.x - x, o.y - y) < PLAYER_RADIUS + 0.05);
+      const target = this.players.find((o) => o.alive && !this.allies(p, o) && Math.hypot(o.x - x, o.y - y) < PLAYER_RADIUS + 0.05);
       if (target) {
         hitP = target;
         end = d;
         break;
       }
-      const obj = this.objects.find((o) => this.isHittableObject(o, p.id) && Math.hypot(o.x - x, o.y - y) < 0.45);
+      const obj = this.objects.find((o) => this.isHittableObject(o, p) && Math.hypot(o.x - x, o.y - y) < 0.45);
       if (obj) {
         hitO = obj;
         end = d;
         break;
       }
     }
-    this.effect({ kind: "laser", x: p.x, y: p.y, x2: p.x + cx * end, y2: p.y + cy * end, r: p.color });
+    this.effect({ kind: "laser", x: p.x, y: p.y, x2: p.x + cx * end, y2: p.y + cy * end, color: p.color });
     if (hitP) this.damage(hitP, dps * DT, p, p.x, p.y, { lifesteal: this.hasPassive(p, "lifesteal") > 0 });
     if (hitO) this.damageObject(hitO, dps * DT);
   }
 
-  maintainDrones(p: Player, w: WeaponState): void {
-    const count = w.level >= 3 ? 2 : 1;
-    const mine = this.objects.filter((o) => o.kind === "drone" && o.owner === p.id);
-    if (mine.length < count && this.t >= p.droneRespawnAt) {
-      this.addObject({ kind: "drone", owner: p.id, x: p.x, y: p.y, r: 0.3, until: Infinity, hp: 30, cd: 0.5, data: { slot: mine.length, dmg: this.weaponDamage(p, w), cmdTarget: null, cmdPoint: null } });
-      p.droneRespawnAt = this.t + 1;
-    }
-  }
-
   // ---------------- 子弹 ----------------
 
-  isHittableObject(o: GameObject, by: string): boolean {
-    return o.owner !== by && (o.kind === "turret" || o.kind === "drone" || o.kind === "decoy");
+  isHittableObject(o: GameObject, by: Player): boolean {
+    if (o.kind !== "turret") return false;
+    const owner = this.player(o.owner);
+    return !owner || !this.allies(owner, by);
   }
 
   updateBullets(): void {
     const keep: Bullet[] = [];
-    for (const b of this.bullets) {
-      if (this.moveBullet(b)) keep.push(b);
-    }
-    // 导弹可以被其他子弹打爆
-    const missiles = keep.filter((b) => b.kind === "missile");
+    for (const b of this.bullets) if (this.moveBullet(b)) keep.push(b);
+    // 导弹可以被敌方子弹打爆
     const dead = new Set<Bullet>();
-    for (const m of missiles) {
+    for (const m of keep) {
+      if (m.kind !== "missile") continue;
       for (const b of keep) {
-        if (b === m || b.owner === m.owner || dead.has(b)) continue;
+        if (b === m || dead.has(b) || b.owner === m.owner || (this.teams && b.team === m.team)) continue;
         if (Math.hypot(b.x - m.x, b.y - m.y) < 0.4) {
           dead.add(m);
           dead.add(b);
@@ -673,55 +638,36 @@ export class Game {
       const sx = (b.vx * DT) / steps;
       const sy = (b.vy * DT) / steps;
       b.range -= Math.hypot(sx, sy);
-      if (b.range <= 0) {
-        if (b.kind === "flame") this.burnGrass(b.x, b.y);
-        return false;
-      }
-      // 分轴检测墙
+      if (b.range <= 0) return false;
       const nx = b.x + sx;
       const ny = b.y + sy;
       const tNew = this.tile(nx, ny);
-      if (b.kind === "flame" && tNew === T.GRASS) this.burnGrass(nx, ny);
       if (blocksBullet(tNew)) {
-        const ix = Math.floor(nx);
-        const iy = Math.floor(ny);
-        if (b.kind === "drill" && tNew === T.BRICK && b.drilled === 0) {
-          b.drilled = Math.floor(nx) * 10000 + Math.floor(ny) + 1;
-          b.dmg *= 0.5;
-        } else if (b.kind === "drill" && b.drilled === ix * 10000 + iy + 1) {
-          // 正在穿过同一格砖
-        } else if (b.kind === "grapple") {
-          if (owner && owner.alive) {
-            const back = Math.hypot(b.vx, b.vy);
-            owner.pull = { x: b.x - (b.vx / back) * 0.5, y: b.y - (b.vy / back) * 0.5, speed: 16 };
-            this.effect({ kind: "grapple", x: owner.x, y: owner.y, x2: b.x, y2: b.y });
-          }
-          return false;
-        } else if (b.bounces > 0 || tNew === T.MIRROR) {
+        if (b.bounces > 0) {
           const hx = blocksBullet(this.tile(nx, b.y));
           const hy = blocksBullet(this.tile(b.x, ny));
           if (hx || !hy) b.vx = -b.vx;
           if (hy || !hx) b.vy = -b.vy;
-          if (tNew !== T.MIRROR) b.bounces--;
-          else b.hit.clear(); // 镜面反弹回来的子弹可以打到自己以外的任何人
-          this.effect({ kind: "hit", x: b.x, y: b.y });
+          b.bounces--;
+          this.effect({ kind: "hit", x: b.x, y: b.y, color: b.color });
           return true;
-        } else {
-          if (tNew === T.BRICK && b.kind !== "flame") this.hitBrick(ix, iy, 1);
-          if (b.splash) this.splash(b, nx, ny);
-          this.effect({ kind: "hit", x: b.x, y: b.y });
-          return false;
         }
+        this.hitTile(Math.floor(nx), Math.floor(ny), 1, owner);
+        if (b.splash) this.splash(b, nx, ny);
+        this.effect({ kind: "hit", x: b.x, y: b.y, color: b.color });
+        return false;
       }
       b.x = nx;
       b.y = ny;
-      // 命中玩家
       for (const p of this.players) {
         if (!p.alive || p.id === b.owner || b.hit.has(p.id)) continue;
+        if (this.teams && p.team === b.team) continue; // 不误伤队友
         if (Math.hypot(p.x - b.x, p.y - b.y) < PLAYER_RADIUS + 0.1) {
           b.hit.add(p.id);
-          this.bulletHitPlayer(b, p, owner);
-          if (b.pierce > 0 && b.kind !== "grapple") {
+          this.damage(p, b.dmg, owner ?? null, b.x - b.vx * 0.05, b.y - b.vy * 0.05, { lifesteal: b.lifesteal, bulletDir: Math.atan2(b.vy, b.vx) });
+          this.effect({ kind: "hit", x: b.x, y: b.y, color: b.color });
+          if (b.splash) this.splash(b, b.x, b.y, p.id);
+          if (b.pierce > 0) {
             b.pierce--;
             continue;
           }
@@ -729,10 +675,12 @@ export class Game {
         }
       }
       for (const o of this.objects) {
-        if (!this.isHittableObject(o, b.owner)) continue;
+        if (o.kind !== "turret") continue;
+        const oo = this.player(o.owner);
+        if (o.owner === b.owner || (oo && this.teams && oo.team === b.team)) continue;
         if (Math.hypot(o.x - b.x, o.y - b.y) < 0.4) {
           this.damageObject(o, b.dmg);
-          this.effect({ kind: "hit", x: b.x, y: b.y });
+          this.effect({ kind: "hit", x: b.x, y: b.y, color: b.color });
           return false;
         }
       }
@@ -740,100 +688,57 @@ export class Game {
     return true;
   }
 
-  bulletHitPlayer(b: Bullet, p: Player, owner: Player | undefined): void {
-    const src = owner ?? null;
-    const fromX = b.x - b.vx * 0.05;
-    const fromY = b.y - b.vy * 0.05;
-    this.damage(p, b.dmg, src, fromX, fromY, { lifesteal: b.lifesteal, bulletDir: Math.atan2(b.vy, b.vx) });
-    this.effect({ kind: "hit", x: b.x, y: b.y });
-    if (b.kind === "flame") p.burnUntil = Math.max(p.burnUntil, this.t + 3);
-    if (b.kind === "freeze") this.applyChill(p);
-    if (b.kind === "grapple" && owner) {
-      p.stunUntil = this.t + 0.5;
-      const a = Math.atan2(p.y - owner.y, p.x - owner.x);
-      p.pull = { x: owner.x + Math.cos(a) * 1.0, y: owner.y + Math.sin(a) * 1.0, speed: 14 };
-      this.effect({ kind: "grapple", x: owner.x, y: owner.y, x2: p.x, y2: p.y });
-    }
-    if (b.elem === "fire") p.burnUntil = Math.max(p.burnUntil, this.t + 2);
-    if (b.elem === "ice") this.applyChill(p);
-    if (b.elem === "elec") {
-      const next = this.players.find((o) => o.alive && o !== p && o.id !== b.owner && Math.hypot(o.x - p.x, o.y - p.y) < 3);
-      if (next) {
-        this.damage(next, b.dmg * 0.5, src, p.x, p.y, {});
-        this.effect({ kind: "chain", x: p.x, y: p.y, x2: next.x, y2: next.y });
-      }
-    }
-    if (b.splash) this.splash(b, b.x, b.y, p.id);
-  }
-
   splash(b: Bullet, x: number, y: number, exclude?: string): void {
     const owner = this.player(b.owner) ?? null;
     this.effect({ kind: "explosion", x, y, r: 1 });
     for (const p of this.players) {
-      if (!p.alive || p.id === b.owner || p.id === exclude) continue;
+      if (!p.alive || p.id === b.owner || p.id === exclude || (this.teams && p.team === b.team)) continue;
       if (Math.hypot(p.x - x, p.y - y) < 1.1) this.damage(p, b.dmg * 0.5, owner, x, y, {});
     }
   }
 
-  applyChill(p: Player): void {
-    p.chill = this.t < p.chillUntil ? p.chill + 1 : 1;
-    p.chillUntil = this.t + 2;
-    if (p.chill >= 4) {
-      p.frozenUntil = this.t + 1;
-      p.chill = 0;
-      p.chillUntil = 0;
-    }
-  }
-
-  hitBrick(ix: number, iy: number, dmg: number): void {
+  /** 打软墙 / 补给箱；dmg 是「下数」 */
+  hitTile(ix: number, iy: number, dmg: number, by: Player | null | undefined): void {
     const i = iy * this.map.w + ix;
-    if (this.map.tiles[i] !== T.BRICK) return;
+    const t = this.map.tiles[i];
+    if (t !== T.WALL && t !== T.CRATE) return;
     this.map.hp[i] = Math.max(0, this.map.hp[i] - dmg);
-    if (this.map.hp[i] === 0) this.setTile(ix, iy, T.EMPTY);
-  }
-
-  burnGrass(x: number, y: number): void {
-    if (this.tile(x, y) === T.GRASS) {
-      this.setTile(Math.floor(x), Math.floor(y), T.EMPTY);
-      this.effect({ kind: "explosion", x: Math.floor(x) + 0.5, y: Math.floor(y) + 0.5, r: 0.4 });
+    if (this.map.hp[i] > 0) return;
+    this.setTile(ix, iy, T.EMPTY);
+    if (t === T.CRATE) {
+      this.effect({ kind: "crate", x: ix + 0.5, y: iy + 0.5 });
+      if (by) by.crates++;
+      this.crateRespawn.set(i, this.t + 45);
+      const pool = ITEM_LIST.filter((it) => it.rarity === "common" || it.rarity === "rare");
+      const item = pool[Math.floor(this.rnd() * pool.length)];
+      this.addObject({ kind: "pickup", owner: "", x: ix + 0.5, y: iy + 0.5, r: 0.5, until: this.t + 40, hp: 0, cd: 0, data: { itemId: item.id } });
     }
   }
 
-  explode(x: number, y: number, r: number, dmg: number, owner: Player | null, brickDmg: number): void {
+  explode(x: number, y: number, r: number, dmg: number, owner: Player | null, tileDmg: number): void {
     this.effect({ kind: "explosion", x, y, r });
     this.sound(x, y, "爆炸", owner?.id ?? "");
     for (const p of this.players) {
-      if (!p.alive) continue;
-      const d = Math.hypot(p.x - x, p.y - y);
-      if (d < r + PLAYER_RADIUS) this.damage(p, dmg * (p.id === owner?.id ? 0.5 : 1), owner, x, y, {});
+      if (!p.alive || (owner && this.allies(owner, p))) continue;
+      if (Math.hypot(p.x - x, p.y - y) < r + PLAYER_RADIUS) this.damage(p, dmg, owner, x, y, {});
     }
-    for (const o of [...this.objects]) if ((o.kind === "turret" || o.kind === "drone" || o.kind === "decoy") && Math.hypot(o.x - x, o.y - y) < r) this.damageObject(o, dmg);
-    if (brickDmg > 0) {
+    for (const o of [...this.objects]) if (owner && this.isHittableObject(o, owner) && Math.hypot(o.x - x, o.y - y) < r) this.damageObject(o, dmg);
+    if (tileDmg > 0) {
       for (let iy = Math.floor(y - r); iy <= Math.floor(y + r); iy++)
         for (let ix = Math.floor(x - r); ix <= Math.floor(x + r); ix++)
-          if (Math.hypot(ix + 0.5 - x, iy + 0.5 - y) <= r) this.hitBrick(ix, iy, brickDmg);
+          if (Math.hypot(ix + 0.5 - x, iy + 0.5 - y) <= r) this.hitTile(ix, iy, tileDmg, owner);
     }
   }
 
   // ---------------- 伤害 ----------------
 
-  damage(
-    p: Player,
-    amount: number,
-    src: Player | null,
-    fromX: number,
-    fromY: number,
-    opts: { lifesteal?: boolean; bulletDir?: number; pure?: boolean },
-  ): void {
+  damage(p: Player, amount: number, src: Player | null, fromX: number, fromY: number, opts: { lifesteal?: boolean; bulletDir?: number; pure?: boolean }): void {
     if (!p.alive || amount <= 0) return;
     if (!opts.pure) {
       if (this.t < p.invulnUntil) return;
       if (this.t < p.shieldUntil) {
         const inDir = opts.bulletDir !== undefined ? opts.bulletDir + Math.PI : Math.atan2(fromY - p.y, fromX - p.x);
-        if (Math.abs(angleDiff(inDir, p.aim)) < Math.PI / 2) {
-          this.effect({ kind: "hit", x: p.x + Math.cos(inDir) * 0.5, y: p.y + Math.sin(inDir) * 0.5 });
-          return;
-        }
+        if (Math.abs(angleDiff(inDir, p.aim)) < Math.PI / 2) return;
       }
     }
     const before = p.hp;
@@ -846,27 +751,25 @@ export class Game {
     if (!opts.pure) {
       const recentlyHurt = this.t - p.hurtAt < 0.4;
       p.hurtAt = this.t;
-      if (!recentlyHurt || amount >= 5) this.emit(p, { type: "hurt", amount: Math.round(amount), by: src?.id ?? null, x: fromX, y: fromY });
+      if (!recentlyHurt || amount >= 5) {
+        this.emit(p, { type: "hurt", amount: Math.round(amount), by: src?.id ?? null, x: fromX, y: fromY });
+        for (const m of this.teammates(p)) if (m.alive) this.emit(m, { type: "ally_hurt", id: p.id, by: src?.id ?? null });
+      }
       if (before >= p.maxHp * 0.3 && p.hp < p.maxHp * 0.3 && p.hp > 0) this.emit(p, { type: "low_hp" });
     }
     if (p.hp <= 0 && this.hasPassive(p, "totem") && !p.totemUsed && !opts.pure) {
       p.totemUsed = true;
       p.hp = 1;
       p.invulnUntil = this.t + 1.5;
-      this.log(`${p.name} 的不死图腾发动了！`, "event");
+      this.log(`${p.name} 的不死护符发动了！`, "event");
       this.effect({ kind: "heal", x: p.x, y: p.y });
     }
-    if (p.hp <= 0) p.lastHit = src ? { by: src.id, x: src.x, y: src.y, t: this.t } : p.lastHit;
   }
 
   damageObject(o: GameObject, amount: number): void {
     o.hp -= amount;
     if (o.hp <= 0) {
       this.effect({ kind: "explosion", x: o.x, y: o.y, r: 0.5 });
-      if (o.kind === "drone") {
-        const p = this.player(o.owner);
-        if (p) p.droneRespawnAt = this.t + 8;
-      }
       this.removeObject(o);
     }
   }
@@ -876,7 +779,7 @@ export class Game {
     this.effect({ kind: "heal", x: p.x, y: p.y });
   }
 
-  // ---------------- 物件 ----------------
+  // ---------------- 物件、补给箱、缩圈 ----------------
 
   addObject(o: Omit<GameObject, "id">): GameObject {
     const obj = { ...o, id: this.id() };
@@ -894,156 +797,102 @@ export class Game {
       if (this.t >= o.until) {
         if (o.kind === "mortar_mark") this.explode(o.x, o.y, 1.5, Number(o.data.dmg), owner, 1);
         if (o.kind === "dynamite") this.explode(o.x, o.y, 2, 120, owner, 3);
-        if (o.kind === "portal") {
-          const pair = this.objects.find((q) => q.id === o.data.pair);
-          if (pair) this.removeObject(pair);
-        }
         this.removeObject(o);
         continue;
       }
-      switch (o.kind) {
-        case "mine": {
-          o.cd = Math.max(0, o.cd - DT);
-          if (o.cd > 0) break;
-          const victim = this.players.find((p) => p.alive && p.id !== o.owner && Math.hypot(p.x - o.x, p.y - o.y) < o.r);
-          if (victim) {
-            this.removeObject(o);
-            this.explode(o.x, o.y, 1.2, Number(o.data.dmg), owner, 1);
-          }
-          break;
+      if (o.kind === "pickup") {
+        const p = this.players.find((q) => q.alive && Math.hypot(q.x - o.x, q.y - o.y) < 0.75);
+        if (p) {
+          const id = String(o.data.itemId);
+          this.removeObject(o);
+          this.grantItem(p, id);
+          this.effect({ kind: "pickup", x: o.x, y: o.y, color: p.color });
+          this.log(`${p.name} 捡到了「${ITEMS[id]?.name ?? id}」`, "event", p.id);
         }
-        case "tripwire": {
-          const victim = this.players.find((p) => p.alive && p.id !== o.owner && Math.hypot(p.x - o.x, p.y - o.y) < 0.7);
-          if (victim) {
-            victim.revealedUntil = this.t + 3;
-            victim.slowUntil = this.t + 2;
-            victim.slowMul = 0.5;
-            this.removeObject(o);
-            this.log(`${victim.name} 触发了绊雷，被暴露 3 秒！`, "event");
-            if (owner) this.emit(owner, { type: "intel", text: `${victim.name} 触发了你在 (${o.x.toFixed(0)},${o.y.toFixed(0)}) 的绊雷` });
-          }
-          break;
-        }
-        case "turret":
-        case "drone": {
-          if (!owner || !owner.alive) {
-            this.removeObject(o);
-            break;
-          }
-          if (o.kind === "drone") {
-            // 跟随主人或者去指定点
-            const slot = Number(o.data.slot ?? 0);
-            const cmdPoint = o.data.cmdPoint as { x: number; y: number } | null;
-            const ang = this.t * 1.5 + slot * Math.PI;
-            const gx = cmdPoint ? cmdPoint.x : owner.x + Math.cos(ang) * 1.3;
-            const gy = cmdPoint ? cmdPoint.y : owner.y + Math.sin(ang) * 1.3;
-            const dx = gx - o.x;
-            const dy = gy - o.y;
-            const d = Math.hypot(dx, dy);
-            const sp = 6 * DT;
-            if (d > sp) {
-              o.x += (dx / d) * sp;
-              o.y += (dy / d) * sp;
-            }
-          }
-          o.cd = Math.max(0, o.cd - DT);
-          if (o.cd > 0) break;
-          const range = o.kind === "turret" ? 7 : 7;
-          let target: Player | null = null;
-          const forced = o.data.cmdTarget ? this.player(String(o.data.cmdTarget)) : null;
-          if (forced && forced.alive && this.canSee(owner, forced) && Math.hypot(forced.x - o.x, forced.y - o.y) <= range) target = forced;
-          if (!target) {
-            let bd = Infinity;
-            for (const e of this.visibleEnemies(owner)) {
-              const d = Math.hypot(e.x - o.x, e.y - o.y);
-              if (d <= range && d < bd) {
-                bd = d;
-                target = e;
-              }
-            }
-          }
-          if (target) {
-            const a = Math.atan2(target.y - o.y, target.x - o.x);
-            const dmg = o.kind === "turret" ? 8 : Number(o.data.dmg ?? 8);
-            this.bullets.push({
-              id: this.id(), owner: o.owner, color: owner.color, x: o.x + Math.cos(a) * 0.3, y: o.y + Math.sin(a) * 0.3,
-              vx: Math.cos(a) * 12, vy: Math.sin(a) * 12, dmg, range, bounces: 0, pierce: 0, hit: new Set(),
-              kind: o.kind === "turret" ? "turret" : "drone", drilled: 0, elem: null, splash: false, targetId: null, lifesteal: false,
-            });
-            o.cd = o.kind === "turret" ? 0.6 : 0.5;
-          }
-          break;
-        }
-        case "scout": {
-          const tx = Number(o.data.tx);
-          const ty = Number(o.data.ty);
-          const dx = tx - o.x;
-          const dy = ty - o.y;
-          const d = Math.hypot(dx, dy);
-          const sp = 9 * DT;
-          if (d > sp) {
-            o.x += (dx / d) * sp;
-            o.y += (dy / d) * sp;
-          }
-          break;
-        }
-        case "decoy": {
-          const tx = Number(o.data.tx);
-          const ty = Number(o.data.ty);
-          const dx = tx - o.x;
-          const dy = ty - o.y;
-          const d = Math.hypot(dx, dy);
-          const sp = PLAYER_SPEED * DT;
-          if (d > sp) {
-            const nx = o.x + (dx / d) * sp;
-            const ny = o.y + (dy / d) * sp;
-            if (!this.collides(nx, ny)) {
-              o.x = nx;
-              o.y = ny;
-            }
-          }
-          break;
-        }
-      }
-    }
-  }
-
-  // ---------------- 状态、补给、加时 ----------------
-
-  updateStatuses(): void {
-    for (const p of this.alivePlayers()) {
-      if (this.t < p.burnUntil) this.damage(p, p.maxHp * 0.01 * DT, null, p.x, p.y, { pure: true });
-      if (this.hasPassive(p, "grass_master") && this.tile(p.x, p.y) === T.GRASS) p.hp = Math.min(p.maxHp, p.hp + p.maxHp * 0.02 * DT);
-      if (this.phase === "overtime") {
-        p.hp -= p.maxHp * OVERTIME_DRAIN * DT;
-      }
-    }
-  }
-
-  updateSupplies(): void {
-    this.supplyCd = this.supplyCd.map((c) => Math.max(0, c - DT));
-    for (const p of this.alivePlayers()) {
-      const idx = this.map.supplies.findIndex((s) => Math.hypot(s.x + 0.5 - p.x, s.y + 0.5 - p.y) < 0.7);
-      if (idx < 0 || this.supplyCd[idx] > 0) {
-        p.supplyIdx = -1;
-        p.supplyProgress = 0;
         continue;
       }
-      if (p.supplyIdx !== idx) {
-        p.supplyIdx = idx;
-        p.supplyProgress = 0;
-      }
-      p.supplyProgress += DT;
-      p.revealedUntil = Math.max(p.revealedUntil, this.t + 0.2);
-      if (p.supplyProgress >= 3) {
-        p.supplyProgress = 0;
-        this.supplyCd[idx] = 45;
-        const pool = ITEM_LIST.filter((i) => (i.rarity === "common" || i.rarity === "rare") && i.category !== "E");
-        const item = pool[Math.floor(this.rnd() * pool.length)];
-        this.grantItem(p, item.id);
-        this.log(`${p.name} 占领补给点，获得「${item.name}」`, "event");
+      if (o.kind === "turret") {
+        if (!owner || !owner.alive) {
+          this.removeObject(o);
+          continue;
+        }
+        o.cd = Math.max(0, o.cd - DT);
+        if (o.cd > 0) continue;
+        let target: Player | null = null;
+        let bd = Infinity;
+        for (const e of this.visibleEnemies(owner)) {
+          const d = Math.hypot(e.x - o.x, e.y - o.y);
+          if (d <= 7 && d < bd) {
+            bd = d;
+            target = e;
+          }
+        }
+        if (target) {
+          const a = Math.atan2(target.y - o.y, target.x - o.x);
+          this.bullets.push({
+            id: this.id(), owner: o.owner, team: owner.team, color: owner.color, x: o.x + Math.cos(a) * 0.3, y: o.y + Math.sin(a) * 0.3,
+            vx: Math.cos(a) * 12, vy: Math.sin(a) * 12, dmg: 8, range: 7, bounces: 0, pierce: 0, hit: new Set(),
+            kind: "turret", splash: false, targetId: null, lifesteal: false,
+          });
+          o.cd = 0.6;
+        }
       }
     }
+  }
+
+  updateCrates(): void {
+    if (Math.floor(this.t * 2) === Math.floor((this.t - DT) * 2)) return; // 每 0.5 秒检查一次
+    for (const [i, at] of this.crateRespawn) {
+      if (this.t < at) continue;
+      const x = (i % this.map.w) + 0.5;
+      const y = Math.floor(i / this.map.w) + 0.5;
+      const blocked = this.map.tiles[i] !== T.EMPTY || this.players.some((p) => p.alive && Math.hypot(p.x - x, p.y - y) < 1.2) || this.objects.some((o) => o.kind === "pickup" && Math.hypot(o.x - x, o.y - y) < 0.5);
+      if (blocked) {
+        this.crateRespawn.set(i, this.t + 5);
+        continue;
+      }
+      this.crateRespawn.delete(i);
+      this.setTile(i % this.map.w, Math.floor(i / this.map.w), T.CRATE);
+    }
+  }
+
+  startZone(): void {
+    this.phase = "zone";
+    const c = this.map.w / 2;
+    let x = c;
+    let y = c;
+    for (let k = 0; k < 30; k++) {
+      const tx = c + (this.rnd() - 0.5) * this.map.w * 0.3;
+      const ty = c + (this.rnd() - 0.5) * this.map.h * 0.3;
+      if (!isSolid(this.tile(tx, ty))) {
+        x = tx;
+        y = ty;
+        break;
+      }
+    }
+    this.zone = { x, y, r0: Math.hypot(this.map.w, this.map.h) * 0.75, startT: this.t };
+    for (const p of this.alivePlayers()) {
+      p.aliveAtZone = true;
+      this.emit(p, { type: "zone" });
+    }
+    this.log("常规时间结束！安全区开始缩小，圈外会持续掉血。", "system");
+  }
+
+  zoneRadius(): number {
+    if (!this.zone) return Infinity;
+    const k = Math.min(1, (this.t - this.zone.startT) / ZONE_SHRINK_TIME);
+    return this.zone.r0 + (ZONE_MIN_RADIUS - this.zone.r0) * k;
+  }
+
+  inZone(x: number, y: number): boolean {
+    if (!this.zone) return true;
+    return Math.hypot(x - this.zone.x, y - this.zone.y) <= this.zoneRadius();
+  }
+
+  updateZone(): void {
+    if (!this.zone) return;
+    const rate = ZONE_DPS_BASE + ZONE_DPS_STEP * Math.floor((this.t - this.zone.startT) / 30);
+    for (const p of this.alivePlayers()) if (!this.inZone(p.x, p.y)) this.damage(p, p.maxHp * rate * DT, null, p.x, p.y, { pure: true });
   }
 
   updateSeen(): void {
@@ -1056,71 +905,71 @@ export class Game {
     }
   }
 
+  // ---------------- 淘汰与结束 ----------------
+
   resolveDeaths(): void {
     const dying = this.players.filter((p) => p.alive && p.hp <= 0);
     if (!dying.length) return;
-    // 同一 tick 死亡：溢出伤害少的（血量更高的）算后死
     dying.sort((a, b) => a.hp - b.hp);
-    const remaining = this.players.filter((p) => p.alive).length;
+    const remaining = this.alivePlayers().length;
     dying.forEach((p, i) => {
       p.alive = false;
       p.diedAt = this.t;
       p.place = remaining - i;
-      this.deathOrder.push(p.id);
-      this.effect({ kind: "explosion", x: p.x, y: p.y, r: 1.4 });
+      p.launch = null;
+      this.effect({ kind: "death", x: p.x, y: p.y, color: p.color });
       this.sound(p.x, p.y, "爆炸", p.id);
       const killer = p.lastHit && this.t - p.lastHit.t < 5 ? this.player(p.lastHit.by) : undefined;
       if (killer && killer !== p && killer.alive) {
         killer.kills++;
+        killer.longestKill = Math.max(killer.longestKill, Math.hypot(killer.x - p.x, killer.y - p.y));
         this.log(`${killer.name} 击败了 ${p.name}`, "event");
         this.emit(killer, { type: "kill", victim: p.id });
-        if (this.hasPassive(killer, "plunder")) this.plunder(killer, p);
       } else {
         this.log(`${p.name} 被淘汰了`, "event");
       }
-      // 清理归属物件
-      this.objects = this.objects.filter((o) => !(o.owner === p.id && (o.kind === "drone" || o.kind === "turret" || o.kind === "decoy")));
+      this.objects = this.objects.filter((o) => !(o.owner === p.id && o.kind === "turret"));
       p.offer = null;
     });
-    const alive = this.alivePlayers();
-    if (alive.length === 1 && this.startedWith > 1) {
-      // 如果最后两人同时死，dying 中最后一个（血量最高）的 place 已是 1，这里处理只剩一人的情况
-      alive[0].place = 1;
-      this.finish();
-    } else if (alive.length === 0) {
-      this.finish();
+    if (this.teams) {
+      for (const team of new Set(this.players.map((p) => p.team))) {
+        if (!this.teamOut.has(team) && !this.players.some((p) => p.team === team && p.alive)) this.teamOut.set(team, this.t);
+      }
+      const aliveTeams = new Set(this.alivePlayers().map((p) => p.team));
+      if (aliveTeams.size <= 1) this.finish([...aliveTeams][0] ?? null);
+      return;
     }
+    const alive = this.alivePlayers();
+    if (alive.length === 1 && this.players.length > 1) {
+      alive[0].place = 1;
+      this.finish(null);
+    } else if (alive.length === 0) this.finish(null);
   }
 
-  plunder(killer: Player, victim: Player): void {
-    const owned: string[] = [
-      ...victim.slots.filter((s): s is NonNullable<typeof s> => !!s).map((s) => s.itemId),
-      ...Object.keys(victim.passives).filter((k) => !ITEMS[k] || ITEMS[k].category !== "E"),
-    ];
-    if (!owned.length) return;
-    const id = owned[Math.floor(this.rnd() * owned.length)];
-    this.grantItem(killer, id);
-    this.log(`${killer.name} 掠夺了 ${victim.name} 的「${ITEMS[id]?.name ?? id}」`, "event");
-  }
-
-  finish(): void {
+  finish(winnerTeam: number | null): void {
     this.ended = true;
     this.phase = "ended";
+    if (this.teams) {
+      // 组队按队伍排名：赢的队第 1，其余按全灭先后
+      const teams = [...new Set(this.players.map((p) => p.team))];
+      teams.sort((a, b) => (a === winnerTeam ? -1 : b === winnerTeam ? 1 : (this.teamOut.get(b) ?? 0) - (this.teamOut.get(a) ?? 0)));
+      for (const p of this.players) p.place = teams.indexOf(p.team) + 1;
+      this.winnerTeam = winnerTeam;
+      this.log(winnerTeam !== null ? `🏆 ${winnerTeam === 0 ? "粉队" : "蓝队"}获胜！` : "平局！", "system");
+      return;
+    }
     const winner = this.players.find((p) => p.place === 1);
     this.log(winner ? `🏆 ${winner.name} 获胜！` : "平局！", "system");
   }
 
   standings(): Standing[] {
     return [...this.players]
-      .sort((a, b) => (a.place || 1) - (b.place || 1))
-      .map((p) => {
-        const s = this.controllers.get(p.id)?.stats?.() ?? { llmCalls: 0, tokensIn: 0, tokensOut: 0 };
-        return {
-          id: p.id, name: p.name, color: p.color, place: p.place || 1, kills: p.kills, damage: Math.round(p.damage),
-          llmCalls: s.llmCalls, tokensIn: s.tokensIn, tokensOut: s.tokensOut,
-          survived: Math.round(p.alive ? this.t : p.diedAt),
-        };
-      });
+      .sort((a, b) => (a.place || 1) - (b.place || 1) || b.kills - a.kills)
+      .map((p) => ({
+        id: p.id, name: p.name, color: p.color, face: p.face, team: p.team, place: p.place || 1, kills: p.kills,
+        damage: Math.round(p.damage), survived: Math.round(p.alive ? this.t : p.diedAt),
+        llmCalls: this.controllers.get(p.id)?.stats?.().llmCalls ?? 0, points: 0,
+      }));
   }
 
   // ---------------- 选卡 ----------------
@@ -1130,18 +979,14 @@ export class Game {
       const pool = [...WEAPON_IDS];
       const options: string[] = [];
       while (options.length < 3) options.push(pool.splice(Math.floor(this.rnd() * pool.length), 1)[0]);
-      p.offer = {
-        round: 0, kind: "weapon", options, hidden: false, picksLeft: 1, rerolls: 0,
-        deadline: 0, agentSuggestion: null, hacked: false, chosen: [],
-      };
+      p.offer = { round: 0, kind: "weapon", options, picksLeft: 1, rerolls: 0, deadline: 0, agentSuggestion: null, chosen: [] };
       this.controllers.get(p.id)?.onOffer?.(this, p, p.offer);
       this.emit(p, { type: "pick_start", kind: "weapon" });
     }
   }
 
-  rollItems(p: Player, count: number, minRarity: number, round: number): string[] {
+  rollItems(p: Player, count: number, round: number): string[] {
     const weights = [Math.max(20, 62 - 4 * round), 26 + round, 9 + 2 * round, 3 + round];
-    for (let i = 0; i < minRarity; i++) weights[i] = 0;
     const total = weights.reduce((a, b) => a + b, 0);
     const out: string[] = [];
     let guard = 0;
@@ -1152,10 +997,9 @@ export class Game {
         r -= weights[ri];
         ri++;
       }
-      const rarity = RARITY_ORDER[ri];
-      let pool = ITEM_LIST.filter((i) => i.rarity === rarity && !out.includes(i.id));
-      // 不再给已经无意义的卡
+      let pool = ITEM_LIST.filter((i) => i.rarity === RARITY_ORDER[ri] && !out.includes(i.id));
       pool = pool.filter((i) => !(i.id === "weapon_up" && p.weapon.level >= MAX_WEAPON_LEVEL && this.rnd() < 0.5));
+      pool = pool.filter((i) => !(i.id === "more_options" && p.optionCount >= 4));
       if (!pool.length) continue;
       out.push(pool[Math.floor(this.rnd() * pool.length)].id);
     }
@@ -1163,23 +1007,12 @@ export class Game {
   }
 
   startItemRound(round: number): void {
-    this.log(`第 ${round} 轮道具抽取开始（${PICK_WINDOW} 秒）`, "system");
-    const peekers: Player[] = [];
+    this.log(`第 ${round} 轮道具三选一（${PICK_WINDOW} 秒）`, "system");
     for (const p of this.alivePlayers()) {
       if (p.offer) this.resolveOfferTimeout(p);
-      const n = p.next;
-      const count = n.optionCount ?? p.optionCount;
-      const options = this.rollItems(p, count, Math.max(n.minRarity, n.blind ? 1 : 0), round);
-      p.offer = {
-        round, kind: "item", options, hidden: n.blind, picksLeft: n.pickCount, rerolls: n.rerolls,
-        deadline: this.t + PICK_WINDOW, agentSuggestion: null, hacked: n.hacked, chosen: [],
-      };
-      if (n.peek) peekers.push(p);
-      p.next = { pickCount: 1, rerolls: 0, minRarity: 0, blind: false, peek: false, optionCount: null, hacked: false };
-    }
-    for (const p of peekers) {
-      const others = this.alivePlayers().filter((o) => o !== p && o.offer);
-      if (others.length && p.offer) p.offer.peek = { targetId: others[Math.floor(this.rnd() * others.length)].id };
+      const options = this.rollItems(p, p.optionCount, round);
+      p.offer = { round, kind: "item", options, picksLeft: p.next.pickCount, rerolls: p.next.rerolls, deadline: this.t + PICK_WINDOW, agentSuggestion: null, chosen: [] };
+      p.next = { pickCount: 1, rerolls: 0 };
     }
     for (const p of this.alivePlayers()) {
       if (!p.offer) continue;
@@ -1191,19 +1024,13 @@ export class Game {
   offerView(p: Player): PickOffer | null {
     const o = p.offer;
     if (!o) return null;
-    const view: PickOffer = {
-      round: o.round, kind: o.kind,
-      options: o.options.map((id) => ({ id: o.hidden ? "?" : id, hidden: o.hidden })),
+    return {
+      round: o.round, kind: o.kind, options: o.options.map((id) => ({ id })),
       picksLeft: o.picksLeft, rerolls: o.rerolls, deadline: o.deadline, agentSuggestion: o.agentSuggestion,
     };
-    if (o.peek) {
-      const t = this.player(o.peek.targetId);
-      if (t) view.peek = { name: t.name, options: t.offer?.options ?? [], chosen: t.offer?.chosen[0] ?? null };
-    }
-    return view;
   }
 
-  /** 玩家或 Agent 选卡；返回错误信息或 null */
+  /** 玩家或智能体选卡；返回错误信息或 null */
   pick(p: Player, index: number, by: "player" | "agent"): string | null {
     const o = p.offer;
     if (!o) return "现在没有可选的卡";
@@ -1212,14 +1039,14 @@ export class Game {
     o.options.splice(index, 1);
     o.chosen.push(id);
     o.picksLeft--;
+    const suffix = by === "agent" ? "（智能体代选）" : "";
     if (o.kind === "weapon") {
       p.weapon = newWeapon(id as WeaponId);
-      this.log(`${p.name} 选择了 ${WEAPONS[id as WeaponId].name}${by === "agent" ? "（Agent 代选）" : ""}`, "event", p.id);
-      // 狙击和地雷等武器的 Agent 需要知道
+      this.log(`${p.name} 选择了 ${WEAPONS[id as WeaponId].name}${suffix}`, "event", p.id);
       this.emit(p, { type: "item_got", itemId: id });
     } else {
       this.grantItem(p, id);
-      this.log(`${p.name} 选择了「${ITEMS[id].name}」${by === "agent" ? "（Agent 代选）" : ""}`, "event", p.id);
+      this.log(`${p.name} 选择了「${ITEMS[id].name}」${suffix}`, "event", p.id);
     }
     if (o.picksLeft <= 0 || o.options.length === 0) p.offer = null;
     else o.agentSuggestion = null;
@@ -1231,7 +1058,7 @@ export class Game {
     if (!o || o.kind !== "item") return "现在不能重抽";
     if (o.rerolls <= 0) return "没有重抽券";
     o.rerolls--;
-    o.options = this.rollItems(p, o.options.length, 0, o.round);
+    o.options = this.rollItems(p, o.options.length, o.round);
     o.agentSuggestion = null;
     this.controllers.get(p.id)?.onOffer?.(this, p, o);
     return null;
@@ -1241,22 +1068,8 @@ export class Game {
     const o = p.offer;
     if (!o) return;
     while (p.offer === o && o.picksLeft > 0 && o.options.length) {
-      let idx: number;
-      if (o.hacked && o.kind === "item") {
-        // 黑客：拿最差的那张
-        idx = 0;
-        let worst = 9;
-        o.options.forEach((id, i) => {
-          const r = RARITY_ORDER.indexOf(ITEMS[id].rarity);
-          if (r < worst) {
-            worst = r;
-            idx = i;
-          }
-        });
-        this.log(`${p.name} 的选卡被黑客篡改了！`, "event");
-      } else if (o.agentSuggestion !== null && o.agentSuggestion < o.options.length) idx = o.agentSuggestion;
-      else idx = Math.floor(this.rnd() * o.options.length);
-      this.pick(p, idx, o.agentSuggestion !== null ? "agent" : "player");
+      const idx = o.agentSuggestion !== null && o.agentSuggestion < o.options.length ? o.agentSuggestion : Math.floor(this.rnd() * o.options.length);
+      this.pick(p, idx, "agent");
     }
     p.offer = null;
   }
@@ -1268,16 +1081,14 @@ export class Game {
       p.passives[id] = (p.passives[id] ?? 0) + 1;
       applyPassive(this, p, id);
     } else {
-      const n = this.slotCount(p);
-      while (p.slots.length < n) p.slots.push(null);
+      while (p.slots.length < BASE_ACTIVE_SLOTS) p.slots.push(null);
       let idx = p.slots.findIndex((s) => !s);
       if (idx < 0) {
-        // 槽满：替换最早拿到的
         let oldest = 0;
         p.slots.forEach((s, i) => {
           if (s && p.slots[oldest] && s.gotAt < p.slots[oldest]!.gotAt) oldest = i;
         });
-        this.log(`道具槽已满，「${ITEMS[p.slots[oldest]!.itemId].name}」被替换`, "event", p.id);
+        this.log(`道具槽满了，「${ITEMS[p.slots[oldest]!.itemId].name}」被换掉`, "event", p.id);
         idx = oldest;
       }
       p.slots[idx] = { itemId: id, charges: def.charges ? def.charges : -1, cd: 0, gotAt: this.t };
@@ -1285,115 +1096,86 @@ export class Game {
     this.emit(p, { type: "item_got", itemId: id });
   }
 
-  // ---------------- 直接操控 ----------------
-
-  forceMove(p: Player, x: number, y: number): string | null {
-    if (!p.alive) return "你已经被淘汰了";
-    if (p.forceCd > 0) return `强制移动冷却中（${p.forceCd.toFixed(1)} 秒）`;
-    p.forceCd = 3;
-    p.forceMove = { x, y, until: this.t + 6 };
-    this.emit(p, { type: "forced", x, y });
-    return null;
-  }
-
   // ---------------- 视图 ----------------
 
-  playerView(p: Player, viewer: Player | null): PlayerView {
+  playerView(p: Player, viewer: Player | null, omni: boolean): PlayerView {
     const flags: string[] = [];
     if (this.t < p.shieldUntil) flags.push("shield");
     if (this.t < p.cloakUntil) flags.push("cloak");
-    if (this.t < p.frozenUntil) flags.push("frozen");
-    if (this.t < p.stunUntil) flags.push("stunned");
-    if (this.t < p.burnUntil) flags.push("burning");
-    if (this.t < p.slowUntil || this.t < p.chillUntil || this.inSlowField(p)) flags.push("slowed");
     if (this.t < p.invulnUntil) flags.push("invuln");
     if (this.t < p.revealedUntil) flags.push("revealed");
+    if (this.t - p.hurtAt < 0.25) flags.push("hurt");
     if (p.weapon.charge > 0) flags.push("charging");
     if (this.t < p.weapon.overheatUntil) flags.push("overheat");
-    if (p.supplyIdx >= 0) flags.push("capturing");
+    if (p.launch) flags.push("flying");
     const v: PlayerView = {
-      id: p.id, name: p.name, color: p.color, x: p.x, y: p.y, aim: p.aim, hp: Math.max(0, p.hp), maxHp: p.maxHp,
-      weapon: p.weapon.id, weaponLevel: p.weapon.level, alive: p.alive, flags,
+      id: p.id, name: p.name, color: p.color, face: p.face, team: p.team, x: p.x, y: p.y, aim: p.aim,
+      hp: Math.max(0, p.hp), maxHp: p.maxHp, weapon: p.weapon.id, weaponLevel: p.weapon.level, alive: p.alive, flags,
     };
     if (p.weapon.id === "sniper" && p.weapon.charge > 0) v.chargeLine = this.weaponRange(p, p.weapon);
-    if (!viewer || viewer.id === p.id || !viewer.alive) v.thought = p.thought;
+    if (omni || (viewer && this.allies(viewer, p))) v.thought = p.thought;
+    if (this.t < p.sayUntil) v.say = p.say;
     return v;
+  }
+
+  zoneView(): ZoneView | null {
+    if (!this.zone) return null;
+    return { x: this.zone.x, y: this.zone.y, r: this.zoneRadius(), shrinking: this.t - this.zone.startT < ZONE_SHRINK_TIME };
   }
 
   snapshotFor(viewerId: string | null): Snapshot {
     const viewer = viewerId ? this.player(viewerId) ?? null : null;
-    const omni = !viewer || !viewer.alive || this.ended;
+    // 阵亡后：组队还有队友活着就跟着队友的视野，否则看全图
+    const teamAlive = viewer && this.teams && this.players.some((o) => o.alive && this.allies(viewer, o));
+    const omni = !viewer || this.ended || (!viewer.alive && !teamAlive);
     const players: PlayerView[] = [];
     for (const p of this.players) {
       if (!p.alive && p.id !== viewer?.id) continue;
-      if (omni || this.canSee(viewer!, p)) players.push(this.playerView(p, viewer));
+      if (omni || this.canSee(viewer!, p)) players.push(this.playerView(p, viewer, omni));
     }
     const vis = (x: number, y: number) => omni || this.tileVisible(viewer!, x, y);
     const bullets: BulletView[] = this.bullets.filter((b) => vis(b.x, b.y)).map((b) => ({ id: b.id, x: b.x, y: b.y, kind: b.kind, color: b.color }));
     const objects: ObjectView[] = [];
     for (const o of this.objects) {
-      const mine = viewer && o.owner === viewer.id;
-      const hiddenKinds = o.kind === "mine" || o.kind === "tripwire";
-      if (hiddenKinds && !mine && !omni) {
-        // 热成像能看到 3 格内的地雷
-        if (!(viewer && this.hasPassive(viewer, "thermal") && Math.hypot(o.x - viewer.x, o.y - viewer.y) < 3)) continue;
-      }
-      if (o.kind === "intel_blip" && !mine && !omni) continue;
-      if (o.kind === "decoy") {
-        // 替身在别人眼里就是本人
-        const p = this.player(o.owner);
-        if (p && (omni || mine || vis(o.x, o.y))) {
-          const pv = this.playerView(p, viewer);
-          players.push({ ...pv, id: `decoy-${o.id}`, x: o.x, y: o.y, flags: omni || mine ? [...pv.flags, "decoy"] : pv.flags.filter((f) => f !== "cloak") });
-        }
-        continue;
-      }
-      const always = o.kind === "smoke" || o.kind === "fake_blip" || o.kind === "portal" || o.kind === "mortar_mark";
-      if (!(omni || mine || always || vis(o.x, o.y))) continue;
       const owner = this.player(o.owner);
+      const mine = !!(viewer && owner && this.allies(viewer, owner));
+      const always = o.kind === "smoke" || o.kind === "mortar_mark";
+      if (!(omni || mine || always || vis(o.x, o.y))) continue;
       objects.push({
         id: o.id, kind: o.kind, x: o.x, y: o.y, r: o.r, color: owner?.color ?? -1,
         ttl: Number.isFinite(o.until) ? Math.max(0, o.until - this.t) : undefined,
-        hp: o.kind === "turret" || o.kind === "drone" ? o.hp : undefined,
+        hp: o.kind === "turret" ? o.hp : undefined,
+        itemId: o.kind === "pickup" ? String(o.data.itemId) : undefined,
       });
     }
     const effects = this.effects.filter((e) => vis(e.x, e.y) || (e.x2 !== undefined && vis(e.x2, e.y2!)));
     let self: SelfView | null = null;
     if (viewer) {
-      const ctl = this.controllers.get(viewer.id) as (Controller & { selfInfo?: () => { stance: string; rules: string[]; tactics: string[] } }) | undefined;
-      const info = ctl?.selfInfo?.() ?? { stance: "", rules: [], tactics: [] };
+      const info = this.controllers.get(viewer.id)?.selfInfo?.() ?? { tactic: null, byPlayer: false, moveTarget: null };
       self = {
-        ...this.playerView(viewer, viewer),
-        secondWeapon: viewer.second?.id ?? null,
+        ...this.playerView(viewer, viewer, true),
         slots: viewer.slots.map((s) => (s ? { itemId: s.itemId, charges: s.charges, cooldown: s.cd } : null)),
         passives: viewer.passives,
         weaponCooldown: viewer.weapon.cd,
         heat: viewer.weapon.heat,
-        forceCooldown: viewer.forceCd,
-        commandCooldown: viewer.cmdCd,
-        stance: info.stance,
         kills: viewer.kills,
-        rules: info.rules,
-        tactics: info.tactics,
+        tactic: info.tactic,
+        tacticByPlayer: info.byPlayer,
+        moveTarget: info.moveTarget,
       };
     }
     return {
       t: this.t, phase: this.phase, alive: this.alivePlayers().length, self, players, bullets, objects, effects,
       vision: omni ? [{ x: this.map.w / 2, y: this.map.h / 2, r: this.map.w * 2, xray: true }] : this.visibility(viewer!).sources,
-      tileChanges: [], spectating: omni,
+      tileChanges: [], zone: this.zoneView(), spectating: omni,
     };
   }
 
-  init(you: string | null): GameInit {
+  init(you: string | null, loadout: TacticId[] = []): GameInit {
     return {
-      w: this.map.w, h: this.map.h, tiles: Array.from(this.map.tiles), you,
-      roster: this.players.map((p) => ({ id: p.id, name: p.name, color: p.color, agentName: p.agentName, usesLLM: p.usesLLM })),
-      regularTime: this.regularTime,
+      w: this.map.w, h: this.map.h, tiles: Array.from(this.map.tiles), theme: this.map.theme, you, mode: this.mode,
+      roster: this.players.map((p) => ({ id: p.id, name: p.name, color: p.color, face: p.face, team: p.team, personality: p.personality, isBot: p.isBot })),
+      regularTime: this.regularTime, loadout,
     };
-  }
-
-  // 便于测试：随机武器
-  randomWeapon(): WeaponId {
-    return WEAPON_IDS[Math.floor(this.rnd() * WEAPON_IDS.length)];
   }
 }

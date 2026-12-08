@@ -1,7 +1,12 @@
-// BYOK 大模型调用：支持 Anthropic Messages API 和 OpenAI 兼容的 Chat Completions API。
-// Key 只保存在服务端内存里，不会写盘，也不会打印到日志。
+// 平台大模型：OpenAI 兼容的 Chat Completions 接口（DeepSeek 官方、火山方舟等）。
+// Key 由管理员配置，只在服务端使用，不会发给浏览器，也不会打印到日志。
 
-import type { ModelProfile } from "../../shared/nodes.ts";
+export interface LlmConfig {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  disableThinking: boolean;
+}
 
 export interface LLMResult {
   text: string;
@@ -9,53 +14,23 @@ export interface LLMResult {
   tokensOut: number;
 }
 
-export async function callLLM(
-  profile: ModelProfile,
-  system: string,
-  user: string,
-  maxTokens: number,
-  signal?: AbortSignal,
-): Promise<LLMResult> {
-  const timeout = AbortSignal.timeout(30_000);
+export async function callLLM(cfg: LlmConfig, system: string, user: string, maxTokens: number, signal?: AbortSignal): Promise<LLMResult> {
+  const timeout = AbortSignal.timeout(20_000);
   const sig = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  if (profile.provider === "anthropic") {
-    const base = (profile.baseUrl || "https://api.anthropic.com").replace(/\/+$/, "");
-    const res = await fetch(`${base}/v1/messages`, {
-      method: "POST",
-      signal: sig,
-      headers: {
-        "content-type": "application/json",
-        "x-api-key": profile.apiKey,
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({
-        model: profile.model,
-        max_tokens: maxTokens,
-        system,
-        messages: [{ role: "user", content: user }],
-      }),
-    });
-    const body = (await res.json().catch(() => ({}))) as {
-      content?: { type: string; text?: string }[];
-      usage?: { input_tokens?: number; output_tokens?: number };
-      error?: { message?: string };
-    };
-    if (!res.ok) throw new Error(`模型接口返回 ${res.status}：${body.error?.message ?? "未知错误"}`);
-    const text = (body.content ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join("");
-    return { text, tokensIn: body.usage?.input_tokens ?? 0, tokensOut: body.usage?.output_tokens ?? 0 };
-  }
-  const base = (profile.baseUrl || "https://api.openai.com/v1").replace(/\/+$/, "");
-  const isOpenAI = /api\.openai\.com/.test(base);
+  const base = cfg.baseUrl.trim().replace(/\/+$/, "").replace(/\/chat\/completions$/, "");
   const res = await fetch(`${base}/chat/completions`, {
     method: "POST",
     signal: sig,
     headers: {
       "content-type": "application/json",
-      ...(profile.apiKey ? { authorization: `Bearer ${profile.apiKey}` } : {}),
+      ...(cfg.apiKey ? { authorization: `Bearer ${cfg.apiKey}` } : {}),
     },
     body: JSON.stringify({
-      model: profile.model,
-      ...(isOpenAI ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens }),
+      model: cfg.model,
+      max_tokens: maxTokens,
+      temperature: 0.8,
+      stream: false,
+      ...(cfg.disableThinking ? { thinking: { type: "disabled" } } : {}),
       messages: [
         { role: "system", content: system },
         { role: "user", content: user },
@@ -69,7 +44,7 @@ export async function callLLM(
   };
   if (!res.ok) {
     const msg = typeof body.error === "string" ? body.error : body.error?.message;
-    throw new Error(`模型接口返回 ${res.status}：${msg ?? "未知错误"}`);
+    throw new Error(`模型接口返回 ${res.status}：${(msg ?? "未知错误").slice(0, 200)}`);
   }
   return {
     text: body.choices?.[0]?.message?.content ?? "",
@@ -101,5 +76,5 @@ export function extractJson(text: string): unknown {
       if (depth === 0) return JSON.parse(cleaned.slice(start, i + 1));
     }
   }
-  throw new Error("JSON 不完整（可能被截断了，试试调大最大输出 token）");
+  throw new Error("JSON 不完整（可能被截断了）");
 }

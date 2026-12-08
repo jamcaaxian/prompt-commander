@@ -1,7 +1,7 @@
-// 战术脚本：Agent 现场写的 JSON 小程序，由反射层逐 tick 安全执行（没有任意代码）。
+// 连招脚本：大模型现场写的 JSON 小程序，由战术层逐 tick 安全执行（没有任意代码）。
 //
-// 一个战术是一个步骤数组，每一步是一个对象，例如：
-//   [{"fire":"on"}, {"orbit":{"radius":4,"dir":"cw"},"for":3}, {"use":"冲刺","at":"target"}, {"retreat":true,"for":1.5}]
+// 一段连招是一个步骤数组，每一步是一个对象，例如：
+//   [{"fire":"on"}, {"orbit":{"radius":4,"dir":"cw"},"for":3}, {"use":2,"at":"target"}, {"retreat":true,"for":1.5}]
 
 import { parseExpr, type Expr } from "../../shared/expr.ts";
 
@@ -15,12 +15,11 @@ export type Step =
   | { k: "fire"; mode: "on" | "off" | "burst"; dur: number }
   | { k: "aim"; at: "target" | "lead" | [number, number] | number }
   | { k: "use"; item: string; at: "target" | "self" | "front" | [number, number] }
-  | { k: "switch" }
   | { k: "say"; text: string }
   | { k: "repeat"; n: number; body: Step[] }
   | { k: "if"; cond: Expr; src: string; then: Step[]; else: Step[] };
 
-export const TACTIC_DOC = `战术脚本 = 步骤数组，按顺序执行，整段最长 20 秒。每一步是下面之一（"for" 是持续秒数）：
+export const COMBO_DOC = `连招 = 步骤数组，按顺序执行，整段最长 20 秒。每一步是下面之一（"for" 是持续秒数）：
   {"move_to":[x,y]} 或 {"move_to":"target"} 或 {"move_to":"cover"}   走过去（到达或超时结束，可加 "for"）
   {"orbit":{"radius":4,"dir":"cw"},"for":3}   绕当前目标转圈（cw 顺时针 / ccw 逆时针）
   {"strafe":"left","for":1}                   面朝目标横移（left/right）
@@ -29,8 +28,7 @@ export const TACTIC_DOC = `战术脚本 = 步骤数组，按顺序执行，整�
   {"hold":true,"for":1} 或 {"wait":1}         原地不动
   {"fire":"on"} / {"fire":"off"} / {"fire":"burst","for":1}   开火开关（on 会持续到战术结束）
   {"aim":"target"} / {"aim":"lead"} / {"aim":[x,y]} / {"aim":90}   瞄准方式（lead=预判，数字=角度，0 向右 90 向下）
-  {"use":"道具名或槽位号","at":"target"|"self"|"front"|[x,y]}   使用道具（瞬间）
-  {"switch_weapon":true}                      切换主副武器
+  {"use":槽位号,"at":"target"|"self"|"front"|[x,y]}   使用道具（瞬间）
   {"say":"文字"}                              头顶冒一句话
   {"repeat":3,"steps":[...]}                  重复
   {"if":"hp < 0.4","then":[...],"else":[...]} 条件分支（表达式见变量表）`;
@@ -50,8 +48,8 @@ function point(v: unknown): [number, number] | null {
 }
 
 /** 把模型写的 JSON 编译成内部步骤；出错时抛出中文说明。 */
-export function compileTactic(raw: unknown, depth = 0, counter = { n: 0 }): Step[] {
-  if (!Array.isArray(raw)) throw new Error("战术必须是步骤数组");
+export function compileCombo(raw: unknown, depth = 0, counter = { n: 0 }): Step[] {
+  if (!Array.isArray(raw)) throw new Error("连招必须是步骤数组");
   if (depth > 4) throw new Error("嵌套太深（最多 4 层）");
   const out: Step[] = [];
   for (const r of raw) {
@@ -87,12 +85,10 @@ export function compileTactic(raw: unknown, depth = 0, counter = { n: 0 }): Step
       const p = point(s.at);
       const at = p ?? (s.at === "self" ? "self" : s.at === "front" ? "front" : "target");
       out.push({ k: "use", item: String(s.use), at });
-    } else if ("switch_weapon" in s) {
-      out.push({ k: "switch" });
     } else if ("say" in s) {
       out.push({ k: "say", text: String(s.say).slice(0, 60) });
     } else if ("repeat" in s) {
-      out.push({ k: "repeat", n: Math.round(num(s.repeat, 2, 1, 30)), body: compileTactic(s.steps, depth + 1, counter) });
+      out.push({ k: "repeat", n: Math.round(num(s.repeat, 2, 1, 30)), body: compileCombo(s.steps, depth + 1, counter) });
     } else if ("if" in s) {
       const src = String(s.if);
       let cond: Expr;
@@ -103,8 +99,8 @@ export function compileTactic(raw: unknown, depth = 0, counter = { n: 0 }): Step
       }
       out.push({
         k: "if", cond, src,
-        then: compileTactic(s.then ?? [], depth + 1, counter),
-        else: compileTactic(s.else ?? [], depth + 1, counter),
+        then: compileCombo(s.then ?? [], depth + 1, counter),
+        else: compileCombo(s.else ?? [], depth + 1, counter),
       });
     } else {
       throw new Error(`不认识的步骤：${JSON.stringify(s).slice(0, 80)}`);
@@ -126,7 +122,6 @@ export function describeSteps(steps: Step[]): string {
         case "fire": return `开火:${s.mode}`;
         case "aim": return `瞄准:${Array.isArray(s.at) ? s.at.join(",") : s.at}`;
         case "use": return `用${s.item}`;
-        case "switch": return "切武器";
         case "say": return `说「${s.text}」`;
         case "repeat": return `重复${s.n}次[${describeSteps(s.body)}]`;
         case "if": return `如果(${s.src})`;
@@ -135,18 +130,17 @@ export function describeSteps(steps: Step[]): string {
     .join(" → ");
 }
 
-/** 一个正在运行的战术 */
-export interface TacticOutput {
+/** 一段正在运行的连招 */
+export interface ComboOutput {
   move?: { x: number; y: number } | "stop";
   moveTo?: [number, number] | "target" | "cover";
   aim?: "target" | "lead" | [number, number] | number;
   fire?: boolean;
   uses: { item: string; at: "target" | "self" | "front" | [number, number] }[];
   say?: string;
-  switchWeapon?: boolean;
 }
 
-export interface TacticContext {
+export interface ComboContext {
   dt: number;
   vars: Record<string, number>;
   self: { x: number; y: number };
@@ -160,20 +154,18 @@ interface Frame {
   left: number; // repeat 剩余次数
 }
 
-export class Tactic {
+export class Combo {
   name: string;
-  source: "brain" | "rule" | "command";
   desc: string;
   private stack: Frame[];
   private elapsed = 0; // 当前步骤已用时间
   private total = 0;
   private fireOn = false;
-  private aimMode: TacticOutput["aim"] = undefined;
+  private aimMode: ComboOutput["aim"] = undefined;
   done = false;
 
-  constructor(name: string, steps: Step[], source: Tactic["source"]) {
+  constructor(name: string, steps: Step[]) {
     this.name = name;
-    this.source = source;
     this.desc = describeSteps(steps);
     this.stack = [{ steps, i: 0, left: 1 }];
   }
@@ -199,8 +191,8 @@ export class Tactic {
     if (f) f.i++;
   }
 
-  tick(ctx: TacticContext): TacticOutput {
-    const out: TacticOutput = { uses: [] };
+  tick(ctx: ComboContext): ComboOutput {
+    const out: ComboOutput = { uses: [] };
     this.total += ctx.dt;
     if (this.total > 20) {
       this.done = true;
@@ -243,11 +235,6 @@ export class Tactic {
       }
       if (s.k === "use") {
         out.uses.push({ item: s.item, at: s.at });
-        this.advance();
-        continue;
-      }
-      if (s.k === "switch") {
-        out.switchWeapon = true;
         this.advance();
         continue;
       }

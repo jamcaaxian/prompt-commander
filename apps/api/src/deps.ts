@@ -1,6 +1,5 @@
-import type { Db } from "@pc/db";
+import type { Db, Secrets } from "@pc/db";
 import type { Redis } from "ioredis";
-import type { Secrets } from "./secrets";
 
 export type Deps = { db: Db; redis: Redis; secrets: Secrets };
 

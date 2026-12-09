@@ -129,27 +129,38 @@ const Skeleton = memo(function Skeleton() {
             </section>
 
             <div id="dock" className="glass">
+                <div className="bar">
+                    <div id="tactics" className="tactics" aria-label="战术" />
+                    <form id="sayForm" className="say">
+                        <input id="sayInput" maxLength={80} autoComplete="off" aria-label="指令" />
+                        <span id="sayState" aria-live="polite">
+                            思考中…
+                        </span>
+                    </form>
+                </div>
                 <div className="keys">
                     <span>
-                        <kbd>左键</kbd>移动到此处
+                        <kbd>左键</kbd>移动
                     </span>
                     <span>
-                        <kbd>拖动</kbd>平移镜头
+                        <kbd>Shift</kbd>+<kbd>拖动</kbd>画路线
                     </span>
                     <span>
-                        <kbd>滚轮</kbd>缩放
+                        <kbd>右键</kbd>标点
                     </span>
                     <span>
-                        <kbd>空格</kbd>返回队员
+                        <kbd>拖动</kbd>平移
+                    </span>
+                    <span>
+                        <kbd>空格</kbd>回到队员
                     </span>
                     <span>
                         <kbd>Tab</kbd>切换楼层
                     </span>
                     <span>
-                        <kbd>G</kbd>改为自主行动
+                        <kbd>G</kbd>自主行动
                     </span>
                 </div>
-                <em>指挥栏（第 4 步）</em>
             </div>
 
             <section id="mini" className="glass" aria-label="小地图">
@@ -161,7 +172,12 @@ const Skeleton = memo(function Skeleton() {
                         地下层
                     </button>
                 </div>
-                <canvas id="minimap" width={432} height={416} aria-label="小地图：点一下镜头跳过去" />
+                <canvas
+                    id="minimap"
+                    width={432}
+                    height={416}
+                    aria-label="小地图：左键镜头跳过去，右键标点，Shift 加拖动画路线"
+                />
             </section>
 
             <section id="buy" className="glass" aria-label="购买">

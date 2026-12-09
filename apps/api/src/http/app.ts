@@ -2,6 +2,7 @@ import { getConnInfo } from "@hono/node-server/conninfo";
 import {
     adminUpdateUserInput,
     loginInput,
+    modelSettingsInput,
     registerInput,
     setupInput,
     siteSettingsSchema,
@@ -30,6 +31,7 @@ import {
 import { listAuditLogs, listUsers, updateUser } from "../admin";
 import type { Deps, Meta } from "../deps";
 import { AppError, statusOf } from "../errors";
+import { clearModelKey, getModel, modelUsage, saveModel } from "../model";
 import { issueTicket } from "../play";
 import { hit } from "../rate-limit";
 import { completeSetup, setupNeeded } from "../setup";
@@ -208,6 +210,16 @@ export function createApp(deps: Deps, options: AppOptions) {
         .get("/admin/audit-logs", requireAdmin, async c => {
             const { page, size } = query(c);
             return c.json(await listAuditLogs(db, page, size));
+        })
+        .get("/admin/model", requireAdmin, async c => c.json(await getModel(db)))
+        .put("/admin/model", requireAdmin, async c => {
+            const input = await body(c, modelSettingsInput);
+            return c.json(await saveModel(db, deps.secrets, me(c).id, input, c.get("meta")));
+        })
+        .delete("/admin/model/key", requireAdmin, async c => c.json(await clearModelKey(db, me(c).id, c.get("meta"))))
+        .get("/admin/model/usage", requireAdmin, async c => {
+            const { page, size } = query(c);
+            return c.json(await modelUsage(db, page, size));
         });
 
     app.route("/api", api);

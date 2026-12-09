@@ -1,10 +1,9 @@
 import { serve } from "@hono/node-server";
-import { createDb } from "@pc/db";
+import { createDb, Secrets } from "@pc/db";
 import { Redis } from "ioredis";
 import { pruneSessions } from "./accounts";
 import { loadEnv } from "./env";
 import { createApp } from "./http/app";
-import { Secrets } from "./secrets";
 import { issueSetupToken } from "./setup";
 
 const env = loadEnv();

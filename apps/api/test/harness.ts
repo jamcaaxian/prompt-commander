@@ -1,9 +1,8 @@
-import { createDb } from "@pc/db";
+import { createDb, Secrets } from "@pc/db";
 import { Redis } from "ioredis";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeEach, inject } from "vitest";
 import { createApp } from "../src/http/app";
-import { Secrets } from "../src/secrets";
 import { issueSetupToken } from "../src/setup";
 
 /** 每个测试前清空数据，返回一个可以直接发请求的 app。 */
@@ -16,7 +15,7 @@ export function harness() {
     );
 
     beforeEach(async () => {
-        await db.execute(sql`truncate users, sessions, settings, audit_logs restart identity cascade`);
+        await db.execute(sql`truncate users, sessions, settings, audit_logs, model_calls restart identity cascade`);
         await redis.flushdb();
     });
     afterAll(async () => {

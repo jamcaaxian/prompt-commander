@@ -6,17 +6,24 @@
     "scripts": {
         "dev": "tsx watch --env-file-if-exists=.env src/main.ts",
         "build": "tsdown",
-        "typecheck": "tsc --noEmit"
+        "typecheck": "tsc --noEmit",
+        "test": "vitest run"
     },
     "dependencies": {
         "@hono/node-server": "catalog:",
-        "hono": "catalog:"
+        "drizzle-orm": "catalog:",
+        "hono": "catalog:",
+        "pg": "catalog:",
+        "zod": "catalog:"
     },
     "devDependencies": {
+        "@pc/db": "workspace:*",
+        "@pc/protocol": "workspace:*",
         "@pc/tsconfig": "workspace:*",
         "@types/node": "catalog:",
         "tsdown": "catalog:",
         "tsx": "catalog:",
-        "typescript": "catalog:"
+        "typescript": "catalog:",
+        "vitest": "catalog:"
     }
 }

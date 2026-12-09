@@ -6,13 +6,14 @@ import {
     playTicket,
     roomCodeAlphabet,
     type ClientMessage,
+    type PlayErrorCode,
     type PlayTicket,
     type ServerMessage,
     type TeamId
 } from "@pc/protocol";
 import type { Redis } from "ioredis";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import { Room, type Viewer } from "./room";
+import { Room, type Planner, type Viewer } from "./room";
 
 // 关闭码：4000 段留给应用自己用
 export const closeCodes = { badTicket: 4401, badMessage: 4400 } as const;
@@ -22,6 +23,8 @@ export type MatchOptions = {
     version: string;
     /** 同时最多跑几局（玩的对局加上每个观战的人一局） */
     maxRooms?: number;
+    /** 打字指令交给智能体服务翻译成计划；没有时打字指令回 model_not_configured */
+    planner?: Planner;
 };
 
 const send = (ws: WebSocket, message: ServerMessage) => ws.send(JSON.stringify(message));
@@ -58,7 +61,7 @@ const viewerOf = (ws: WebSocket, team: TeamId | null, agent: string | null): Vie
     }
 });
 
-export function createMatchServer({ redis, version, maxRooms = 16 }: MatchOptions) {
+export function createMatchServer({ redis, version, maxRooms = 16, planner }: MatchOptions) {
     const id = hostname();
     /** 玩的对局，按房间号找 */
     const games = new Map<string, Room>();
@@ -141,7 +144,7 @@ export function createMatchServer({ redis, version, maxRooms = 16 }: MatchOption
         leave(ws);
         if (roomCount() >= maxRooms) return send(ws, { type: "error", code: "rooms_full" });
         const code = newCode(games);
-        const room = await Room.create({ seed: randomInt(2 ** 31), code, onDone: () => games.delete(code) });
+        const room = await Room.create({ seed: randomInt(2 ** 31), code, planner, onDone: () => games.delete(code) });
         if (ws.readyState !== ws.OPEN || seats.has(ws) || games.has(code)) return room.stop();
         games.set(code, room);
         room.start();
@@ -159,15 +162,32 @@ export function createMatchServer({ redis, version, maxRooms = 16 }: MatchOption
     }
 
     /** 对局里的操作：只对自己指挥的队员有效。 */
-    function act(ws: WebSocket, message: Extract<ClientMessage, { type: "order" | "release" | "buy" }>) {
+    type Act = Extract<ClientMessage, { type: "order" | "release" | "buy" | "say" | "tactic" | "mark" | "route" }>;
+
+    function act(ws: WebSocket, player: PlayTicket, message: Act) {
         const seat = seats.get(ws);
         const agent = seat?.viewer.agent;
         if (!seat || !agent) return;
-        if (message.type === "order") {
-            const error = seat.room.order(agent, { x: message.x, y: message.y, z: message.z });
-            if (error) send(ws, { type: "error", code: error });
-        } else if (message.type === "release") seat.room.release(agent);
-        else seat.room.buy(agent, { weapon: message.weapon, armor: message.armor, kit: message.kit });
+        const fail = (code: PlayErrorCode | null) => {
+            if (code) send(ws, { type: "error", code });
+        };
+        const room = seat.room;
+        switch (message.type) {
+            case "order":
+                return fail(room.order(agent, { x: message.x, y: message.y, z: message.z }));
+            case "release":
+                return room.release(agent);
+            case "buy":
+                return room.buy(agent, { weapon: message.weapon, armor: message.armor, kit: message.kit });
+            case "say":
+                return void room.say(agent, player.userId, message.text).then(fail);
+            case "tactic":
+                return room.tactic(agent, message.id);
+            case "mark":
+                return room.mark(agent, { x: message.x, y: message.y, z: message.z });
+            case "route":
+                return fail(room.route(agent, message.points));
+        }
     }
 
     function onPlayer(ws: WebSocket, player: PlayTicket) {
@@ -188,7 +208,11 @@ export function createMatchServer({ redis, version, maxRooms = 16 }: MatchOption
                 case "order":
                 case "release":
                 case "buy":
-                    return act(ws, message);
+                case "say":
+                case "tactic":
+                case "mark":
+                case "route":
+                    return act(ws, player, message);
                 case "stop":
                     return leave(ws);
             }

@@ -105,6 +105,30 @@
         font-weight: 500;
         margin-left: 5px;
     }
+    .tag .said {
+        position: absolute;
+        left: 50%;
+        bottom: calc(100% + 6px);
+        transform: translateX(-50%);
+        max-width: 220px;
+        width: max-content;
+        padding: 4px 9px;
+        border-radius: 9px;
+        background: rgba(245, 246, 248, 0.94);
+        color: #15171b;
+        font: 500 12px var(--font-sans);
+        white-space: normal;
+        animation: pc-said-in 0.18s ease-out;
+    }
+    .tag .said::after {
+        content: "";
+        position: absolute;
+        left: 50%;
+        top: 100%;
+        transform: translateX(-50%);
+        border: 5px solid transparent;
+        border-top-color: rgba(245, 246, 248, 0.94);
+    }
 
     /* top: score bar with both teams */
     #top {
@@ -230,7 +254,8 @@
         opacity: 1;
     }
     #cam kbd,
-    .keys kbd {
+    .keys kbd,
+    .btn.tac kbd {
         font: 500 11px var(--pc-mono);
         border: 1px solid var(--line2);
         border-radius: 5px;
@@ -420,6 +445,17 @@
         color: var(--ink);
         font-weight: 500;
     }
+    #me .order > span {
+        min-width: 0;
+    }
+    #me .order .next {
+        color: var(--dim);
+    }
+    #me .order .said {
+        display: block;
+        margin-top: 3px;
+        color: var(--mut);
+    }
     .btn {
         appearance: none;
         border: 1px solid var(--line2);
@@ -447,30 +483,89 @@
         left: 50%;
         bottom: 12px;
         transform: translateX(-50%);
-        width: min(760px, calc(100vw - 680px));
-        min-height: 52px;
-        padding: 8px 14px;
+        width: min(780px, calc(100vw - 680px));
+        min-width: 460px;
+        padding: 10px 12px 8px;
+        display: grid;
+        gap: 7px;
+    }
+    #dock .bar {
         display: flex;
         align-items: center;
-        justify-content: center;
-        gap: 16px;
-        border-style: dashed;
-        border-color: var(--line2);
-        background: rgba(13, 14, 17, 0.42);
+        gap: 10px;
+    }
+    .tactics {
+        display: flex;
+        gap: 5px;
+        flex: none;
+    }
+    .btn.tac {
+        min-height: 36px;
+        padding: 5px 10px 5px 6px;
+        gap: 6px;
+        white-space: nowrap;
+    }
+    .btn.tac kbd {
+        min-width: 18px;
+        margin: 0;
+        text-align: center;
+        color: var(--mut);
+    }
+    .btn.tac:disabled {
+        opacity: 0.38;
+        cursor: default;
+    }
+    .btn.tac.hit {
+        background: rgba(255, 255, 255, 0.16);
+    }
+    .say {
+        flex: 1;
+        min-width: 0;
+        position: relative;
+        display: flex;
+        align-items: center;
+    }
+    .say input {
+        width: 100%;
+        min-height: 36px;
+        padding: 6px 76px 6px 12px;
+        border-radius: 9px;
+        border: 1px solid var(--line2);
+        background: rgba(0, 0, 0, 0.28);
+        color: var(--ink);
+        font: 13px var(--font-sans);
+        outline: none;
+    }
+    .say input:focus {
+        border-color: rgba(255, 255, 255, 0.45);
+        background: rgba(0, 0, 0, 0.45);
+    }
+    .say input::placeholder {
+        color: var(--dim);
+    }
+    .say input:disabled {
+        opacity: 0.5;
+    }
+    #sayState {
+        position: absolute;
+        right: 10px;
+        font-size: 12px;
+        color: var(--mut);
+        opacity: 0;
+        transition: opacity 0.15s;
+        pointer-events: none;
+    }
+    #sayState.on {
+        opacity: 1;
+        animation: pc-thinking 1s ease-in-out infinite alternate;
     }
     .keys {
         display: flex;
         flex-wrap: wrap;
         justify-content: center;
-        gap: 4px 14px;
-        font-size: 12px;
-        color: var(--mut);
-    }
-    #dock em {
-        font-style: normal;
-        color: var(--dim);
+        gap: 2px 12px;
         font-size: 11.5px;
-        white-space: nowrap;
+        color: var(--mut);
     }
 
     #mini {
@@ -502,7 +597,7 @@
     #buy {
         position: absolute;
         left: 50%;
-        bottom: 78px;
+        bottom: 112px;
         transform: translateX(-50%) translateY(8px);
         width: min(640px, calc(100vw - 680px));
         min-width: 440px;
@@ -811,5 +906,21 @@
 @keyframes pc-spin {
     to {
         transform: rotate(1turn);
+    }
+}
+
+@keyframes pc-said-in {
+    from {
+        opacity: 0;
+        transform: translateX(-50%) translateY(4px);
+    }
+}
+
+@keyframes pc-thinking {
+    from {
+        opacity: 0.45;
+    }
+    to {
+        opacity: 1;
     }
 }

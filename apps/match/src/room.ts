@@ -1,13 +1,29 @@
-import { Bots, botRoster, Players, type Buy } from "@pc/brain";
-import { levelAt, researchFacility, type GameMap } from "@pc/maps";
-import { loadNav, type Vec3 } from "@pc/nav";
+import {
+    Bots,
+    botRoster,
+    commandContext,
+    goStep,
+    holdStep,
+    Pings,
+    Places,
+    Players,
+    resolvePlan,
+    tacticPlan,
+    type Buy,
+    type Plan
+} from "@pc/brain";
+import { researchFacility, type GameMap } from "@pc/maps";
+import { flatDistance, loadNav, type Vec3 } from "@pc/nav";
 import {
     snapshotRate,
     type MatchEvent,
     type MatchSnapshot,
+    type PlanRequest,
+    type PlanResponse,
     type PlayErrorCode,
     type RosterEntry,
     type ServerMessage,
+    type TacticId,
     type TeamId
 } from "@pc/protocol";
 import { Match, tickRate } from "@pc/sim";
@@ -22,7 +38,14 @@ export type RoomOptions = {
     map?: GameMap;
     /** 整局打完、或者玩的对局里没人了一阵子，房间停下以后调用一次 */
     onDone?: () => void;
+    /** 把玩家打的字交给智能体服务翻译成计划；没有时打字指令回 model_not_configured */
+    planner?: Planner;
 };
+
+export type Planner = (request: PlanRequest) => Promise<PlanResponse>;
+
+/** 打字指令最快多久一条（毫秒）。 */
+const sayEvery = 1500;
 
 /** 在看这一局的一个连接：team 是 null 时看全部（观战机器人对打），否则只看这一队知道的；agent 是他指挥的队员。 */
 export type Viewer = { team: TeamId | null; agent: string | null; send: (message: ServerMessage) => void };
@@ -58,6 +81,11 @@ export class Room {
     private timer: ReturnType<typeof setInterval> | undefined;
     private finished = false;
     private emptySince: number | null = null;
+    private readonly places: Places;
+    private readonly pings: Pings;
+    private readonly planner: Planner | undefined;
+    /** 每名队员：在等大模型回话吗、上一条打字指令的时间和编号、这条指令已经接着要过几次下一段 */
+    private readonly talk = new Map<string, { thinking: boolean; at: number; serial: number; continued: number }>();
 
     private constructor(match: Match, options: RoomOptions) {
         this.match = match;
@@ -67,6 +95,9 @@ export class Room {
         this.players = new Players(match);
         this.speed = options.speed ?? 1;
         this.onDone = options.onDone;
+        this.places = new Places(match.nav);
+        this.pings = new Pings(match);
+        this.planner = options.planner;
     }
 
     static async create(options: RoomOptions): Promise<Room> {
@@ -138,13 +169,134 @@ export class Room {
         return id;
     }
 
-    /** 让队员去这个点：先吸附到导航网格上，离点的那一层太远（点在墙里、悬空）就是去不了。 */
+    /** 吸附到导航网格上；离点的那一层太远（点在墙里、悬空）就是去不了。 */
+    private reach(point: Vec3): Vec3 | null {
+        const to = this.match.nav.snap(point);
+        return to && Math.abs(to.y - point.y) <= 3.5 ? to : null;
+    }
+
+    /** 让队员去这个点，到了守在那里。 */
     order(agent: string, point: Vec3): PlayErrorCode | null {
-        const m = this.match;
-        const to = m.nav.snap(point);
-        if (!to || Math.abs(to.y - point.y) > 3.5) return "unreachable";
-        this.players.order(agent, to, m.nav.grid.callout(levelAt(m.map, to.y), [to.x, to.z]));
+        const to = this.reach(point);
+        if (!to) return "unreachable";
+        this.players.order(agent, to, this.places.callout(to));
         return null;
+    }
+
+    /** 画了一条路线：沿这些点走，最后一个点守住。去不了的点跳过。 */
+    route(agent: string, points: Vec3[]): PlayErrorCode | null {
+        const steps: Plan["steps"] = [];
+        let last: Vec3 | null = null;
+        for (const p of points) {
+            const to = this.reach(p);
+            if (!to || (last && flatDistance(last, to) < 1.5 && Math.abs(last.y - to.y) < 1.5)) continue;
+            const place = this.places.callout(to);
+            steps.push({ ...goStep(to, place), label: `经过 ${place ?? "路线上的点"}` });
+            last = to;
+        }
+        const end = steps.at(-1);
+        if (!last || !end) return "unreachable";
+        // 最后一个点是终点，前面的是途经
+        if (end.kind === "go") end.label = `前往 ${end.place ?? "终点"}`;
+        steps.push(holdStep(last, this.places.callout(last), null, null));
+        this.players.follow(agent, { say: null, steps, source: "route", text: null });
+        return null;
+    }
+
+    /** 标点：全队看得见；你的队员和附近的机器人队友盯住那里。 */
+    mark(agent: string, point: Vec3) {
+        const team = this.teamOf(agent);
+        this.players.watch(agent, point);
+        this.pings.add(team, point);
+        this.emit(team, {
+            type: "mark",
+            by: agent,
+            x: point.x,
+            y: point.y,
+            z: point.z,
+            place: this.places.callout(point)
+        });
+    }
+
+    /** 战术按钮。 */
+    tactic(agent: string, id: TacticId) {
+        const result = tacticPlan(this.match, this.places, agent, id);
+        if ("plan" in result) this.players.follow(agent, result.plan);
+        const say = "plan" in result ? result.plan.say : result.say;
+        if (say) this.emit(this.teamOf(agent), { type: "said", agent, text: say });
+    }
+
+    /**
+     * 打字下指令：交给智能体服务翻译成计划。同一名队员 1.5 秒内只接一条；等回话期间又说了新的，旧的回话作废。
+     * 返回的错误码直接发给这名玩家。
+     */
+    async say(agent: string, userId: string, text: string, now = performance.now()): Promise<PlayErrorCode | null> {
+        const t = this.talk.get(agent) ?? { thinking: false, at: -Infinity, serial: 0, continued: 0 };
+        if (now - t.at < sayEvery) return "too_fast";
+        t.at = now;
+        t.continued = 0;
+        this.talk.set(agent, t);
+        return this.ask(agent, userId, text, null);
+    }
+
+    private async ask(
+        agent: string,
+        userId: string,
+        text: string,
+        previous: string | null
+    ): Promise<PlayErrorCode | null> {
+        if (!this.planner || this.code === null) return "model_not_configured";
+        const context = commandContext(this.match, this.places, agent, this.players.describe(agent));
+        const t = this.talk.get(agent);
+        if (!context || !t) return null;
+        const serial = ++t.serial;
+        const round = this.match.round;
+        t.thinking = true;
+        let answer: PlanResponse;
+        try {
+            answer = await this.planner({ userId, room: this.code, text, context, previous });
+        } catch {
+            answer = { error: "model_failed" };
+        } finally {
+            if (t.serial === serial) t.thinking = false;
+        }
+        // 等回话的时候又下了新指令、换了回合、房间停了：这条作废
+        if (t.serial !== serial || this.match.round !== round || this.finished) return null;
+        if ("error" in answer) return answer.error;
+        const steps = resolvePlan(this.match, this.places, agent, answer.plan);
+        if (steps.length > 0) this.players.follow(agent, { say: answer.plan.say, steps, source: "text", text });
+        this.emit(this.teamOf(agent), { type: "said", agent, text: answer.plan.say });
+        return null;
+    }
+
+    /** 打字下的计划自己走完了：接着问一次下一段（每条指令最多一次）。 */
+    private continueFinished() {
+        for (const f of this.players.drainFinished()) {
+            const t = this.talk.get(f.agent);
+            const userId = [...this.seats].find(([, a]) => a === f.agent)?.[0];
+            if (f.plan.source !== "text" || !f.plan.text || !t || t.continued >= 1 || !userId) continue;
+            const last = f.plan.steps.at(-1);
+            if (!last || last.kind === "auto") continue;
+            t.continued++;
+            const previous = f.plan.steps.map(s => s.label).join("，然后");
+            void this.followUp(f.agent, userId, f.plan.text, previous);
+        }
+    }
+
+    private async followUp(agent: string, userId: string, text: string, previous: string) {
+        const code = await this.ask(agent, userId, text, previous);
+        if (code) this.sendTo(agent, { type: "error", code });
+    }
+
+    /** 发给指挥这名队员的玩家。 */
+    sendTo(agent: string, message: ServerMessage) {
+        for (const v of this.viewers) if (v.agent === agent) v.send(message);
+    }
+
+    /** 对局服务自己的事件（回话、标点）：只给这一队，跟着下一张快照发。 */
+    private emit(team: TeamId, e: MatchEvent) {
+        this.pending.all.push(e);
+        this.pending.teams[team].push(e);
     }
 
     release(agent: string) {
@@ -167,6 +319,7 @@ export class Room {
         while (this.ticks < due && m.phase !== "done") {
             const intents = this.bots.think();
             this.players.apply(intents);
+            this.pings.apply(intents, id => this.players.has(id));
             m.step(intents);
             for (const e of m.events) {
                 this.pending.all.push(e);
@@ -174,6 +327,7 @@ export class Room {
             }
             this.ticks++;
         }
+        this.continueFinished();
         due = Math.floor(elapsed * snapshotRate);
         const idle = this.code !== null && this.emptySince !== null && now - this.emptySince > idleSeconds * 1000;
         if (m.phase === "done" || m.tick >= maxMinutes * 60 * tickRate || idle) {
@@ -215,7 +369,7 @@ export class Room {
             snapshot = v.team === null ? this.match.snapshot() : this.match.snapshot(v.team);
             shots.set(v.team, snapshot);
         }
-        const you = v.agent ? this.players.view(v.agent) : undefined;
+        const you = v.agent ? this.players.view(v.agent, this.talk.get(v.agent)?.thinking ?? false) : undefined;
         v.send({ type: "snapshot", snapshot, events, ...(you ? { you } : {}) });
     }
 }

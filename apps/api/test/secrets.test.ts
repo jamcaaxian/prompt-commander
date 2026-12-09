@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Secrets } from "../src/secrets";
+import { Secrets } from "@pc/db";
 
 const key = (n: number) => Buffer.alloc(32, n).toString("base64");
 

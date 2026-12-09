@@ -76,6 +76,7 @@ services:
         environment:
             <<: *server-env
             PORT: "8788"
+            AGENT_URL: http://agent:8789
         depends_on:
             redis:
                 condition: service_healthy

@@ -2,6 +2,7 @@
 // 本方是圆点（带朝向），看得见的敌人是菱形，刚消失的敌人是空心菱形；另一层的队友画成空心三角（▲在上层、▼在下层）。
 import { cellKind, cellSize, type GameMap, type Grid } from "@pc/maps";
 import type { AgentSnapshot, MatchSnapshot } from "@pc/protocol";
+import { markSeconds } from "./fx";
 
 const px = 2; // 每米几像素（画布按 2 倍分辨率画）
 
@@ -78,6 +79,10 @@ export class Minimap {
         bomb: Mark | null;
         view: { x: number; z: number; w: number; h: number };
         order: Mark | null;
+        /** 标点（age 是标了多少秒） */
+        marks: Iterable<Mark & { color: string; age: number }>;
+        /** 正在画的路线 */
+        draft: readonly Mark[] | null;
         time: number;
     }) {
         const g = this.ctx;
@@ -110,6 +115,33 @@ export class Minimap {
             g.lineWidth = 2;
             g.beginPath();
             g.arc(o.order.x * s, o.order.z * s, s * 1.6, 0, Math.PI * 2);
+            g.stroke();
+        }
+
+        for (const m of o.marks) {
+            if (m.level !== o.level) continue;
+            const fade = Math.max(0, Math.min(1, markSeconds - m.age));
+            const pulse = m.age < 1 ? (m.age * 2) % 1 : 1;
+            g.globalAlpha = fade;
+            g.strokeStyle = m.color;
+            g.lineWidth = 2.5;
+            g.beginPath();
+            g.arc(m.x * s, m.z * s, s * (1.6 + pulse * 2.4), 0, Math.PI * 2);
+            g.stroke();
+            g.fillStyle = m.color;
+            g.beginPath();
+            g.arc(m.x * s, m.z * s, s * 0.9, 0, Math.PI * 2);
+            g.fill();
+            g.globalAlpha = 1;
+        }
+
+        const draft = o.draft?.filter(p => p.level === o.level);
+        if (draft && draft.length >= 2) {
+            g.strokeStyle = "#fff";
+            g.lineWidth = 2.5;
+            g.lineJoin = "round";
+            g.beginPath();
+            draft.forEach((p, i) => (i === 0 ? g.moveTo(p.x * s, p.z * s) : g.lineTo(p.x * s, p.z * s)));
             g.stroke();
         }
 

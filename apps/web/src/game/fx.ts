@@ -1,4 +1,4 @@
-// 交火和提示的特效：枪口火光、飞行中的子弹、命中火花、爆炸、炸弹、指令路线、敌人最后出现的位置。
+// 交火和提示的特效：枪口火光、飞行中的子弹、命中火花、爆炸、炸弹、指令路线、标点、正在画的路线、敌人最后出现的位置。
 // 克制但清楚：都很短、很细，不震屏。子弹飞得慢，画成一小段亮线，看得清从哪来、往哪去，才躲得开。
 import * as THREE from "three";
 import { glow } from "./textures";
@@ -12,6 +12,15 @@ type Spark = {
     life: number;
 };
 type Ghost = { group: THREE.Group; life: number; mat: THREE.MeshBasicMaterial; lineMat: THREE.LineBasicMaterial };
+type Mark = {
+    group: THREE.Group;
+    ring: Ring;
+    beam: THREE.Line<THREE.BufferGeometry, THREE.LineBasicMaterial>;
+    age: number;
+};
+
+/** 标点留多久（秒） */
+export const markSeconds = 4;
 
 /** 子弹的亮线：沿 x 轴从 -1 到 0（头在原点，尾巴拖在后面），按长度缩放。 */
 const streakGeo = new THREE.BoxGeometry(1, 1, 1).translate(-0.5, 0, 0);
@@ -55,6 +64,9 @@ export class Effects {
     private readonly orderRing: Ring;
     private readonly path: THREE.Line;
     private readonly pathMat: THREE.LineDashedMaterial;
+    private readonly marks: Mark[] = [];
+    private readonly draft: THREE.Line<THREE.BufferGeometry, THREE.LineBasicMaterial>;
+    private draftFade = 0;
 
     constructor() {
         this.group.add(this.blastLight);
@@ -113,6 +125,62 @@ export class Effects {
         this.path.renderOrder = 5;
         this.path.visible = false;
         this.group.add(this.order, this.path);
+
+        // Shift 加拖动画的路线：一条实线，松手后淡掉
+        this.draft = new THREE.Line(
+            new THREE.BufferGeometry(),
+            new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthTest: false })
+        );
+        this.draft.renderOrder = 6;
+        this.draft.visible = false;
+        this.group.add(this.draft);
+    }
+
+    /** 正在画的路线；fade 为 true 时是画完了，留一下再淡掉。 */
+    setDraft(points: THREE.Vector3[] | null, color: THREE.ColorRepresentation, fade = false) {
+        if (!points || points.length < 2) {
+            this.draft.visible = false;
+            return;
+        }
+        this.draft.geometry.dispose();
+        this.draft.geometry = new THREE.BufferGeometry().setFromPoints(points.map(p => p.clone().setY(p.y + 0.1)));
+        this.draft.material.color.set(color);
+        this.draft.material.opacity = 0.9;
+        this.draft.visible = true;
+        this.draftFade = fade ? 1.2 : 0;
+    }
+
+    /** 标点：地上一圈往外扩的环，加一根竖着的光柱，几秒后消失。 */
+    mark(at: THREE.Vector3, color: THREE.ColorRepresentation) {
+        const group = new THREE.Group();
+        const ring: Ring = new THREE.Mesh(
+            new THREE.RingGeometry(0.7, 0.85, 40),
+            new THREE.MeshBasicMaterial({
+                color,
+                transparent: true,
+                opacity: 0.95,
+                toneMapped: false,
+                depthWrite: false
+            })
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.06;
+        const beam = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0.05, 0), new THREE.Vector3(0, 5, 0)]),
+            new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.85 })
+        );
+        group.add(ring, beam);
+        group.position.copy(at);
+        this.group.add(group);
+        this.marks.push({ group, ring, beam, age: 0 });
+    }
+
+    private dropMark(m: Mark) {
+        m.group.removeFromParent();
+        m.ring.geometry.dispose();
+        m.ring.material.dispose();
+        m.beam.geometry.dispose();
+        m.beam.material.dispose();
     }
 
     /** 开枪：枪口火光，照亮脚下一小片。 */
@@ -354,7 +422,9 @@ export class Effects {
 
     clearAll() {
         for (const id of this.ghosts.keys()) this.clearGhost(id);
+        for (const m of this.marks.splice(0)) this.dropMark(m);
         this.setOrder(null, null, 0xffffff);
+        this.setDraft(null, 0xffffff);
     }
 
     update(dt: number, time: number) {
@@ -423,6 +493,26 @@ export class Effects {
         if (this.order.visible) {
             const s = 1 + Math.sin(time * 5) * 0.08;
             this.orderRing.scale.setScalar(s);
+        }
+        for (let i = this.marks.length - 1; i >= 0; i--) {
+            const m = this.marks[i];
+            if (!m) continue;
+            m.age += dt;
+            // 前一秒里环扩两次，之后停在原处慢慢淡掉
+            const pulse = m.age < 1 ? (m.age * 2) % 1 : 1;
+            m.ring.scale.setScalar(1 + easeOut(pulse) * 0.8);
+            const fade = Math.min(1, (markSeconds - m.age) / 1);
+            m.ring.material.opacity = 0.95 * fade * (m.age < 1 ? 1 - pulse * 0.5 : 1);
+            m.beam.material.opacity = 0.85 * fade;
+            if (m.age >= markSeconds) {
+                this.dropMark(m);
+                this.marks.splice(i, 1);
+            }
+        }
+        if (this.draftFade > 0) {
+            this.draftFade -= dt;
+            this.draft.material.opacity = Math.max(0, Math.min(0.9, this.draftFade));
+            if (this.draftFade <= 0) this.draft.visible = false;
         }
     }
 }

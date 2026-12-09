@@ -41,7 +41,7 @@ const clockText = (s: number) => {
     const t = Math.max(0, Math.ceil(s));
     return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
 };
-const esc = (s: string) => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+export const esc = (s: string) => s.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 
 export type HudActions = { buy: (wish: Buy) => void; release: () => void; watch: (id: string) => void };
 
@@ -279,7 +279,18 @@ export class Hud {
     }
 
     /** 头顶的名字：只给本方。positions 里是屏幕坐标，null 表示这一帧不显示。 */
-    tagsUpdate(list: { id: string; name: string; x: number; y: number; color: string; me: boolean; note: string }[]) {
+    tagsUpdate(
+        list: {
+            id: string;
+            name: string;
+            x: number;
+            y: number;
+            color: string;
+            me: boolean;
+            note: string;
+            said: string;
+        }[]
+    ) {
         const seen = new Set<string>();
         for (const t of list) {
             seen.add(t.id);
@@ -290,7 +301,7 @@ export class Hud {
                 this.labels.append(el);
                 this.tags.set(t.id, el);
             }
-            const html = `${esc(t.name)}${t.note ? `<i>${esc(t.note)}</i>` : ""}`;
+            const html = `${t.said ? `<span class="said">${esc(t.said)}</span>` : ""}${esc(t.name)}${t.note ? `<i>${esc(t.note)}</i>` : ""}`;
             if (el.dataset.html !== html) {
                 el.innerHTML = html;
                 el.dataset.html = html;

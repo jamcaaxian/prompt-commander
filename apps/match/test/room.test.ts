@@ -1,7 +1,7 @@
 import { levelHeight, researchFacility } from "@pc/maps";
-import { serverMessage, type ServerMessage, type TeamId } from "@pc/protocol";
+import { serverMessage, type PlanRequest, type PlanResponse, type ServerMessage, type TeamId } from "@pc/protocol";
 import { describe, expect, it } from "vitest";
-import { idleSeconds, Room, type Viewer } from "../src/room";
+import { idleSeconds, Room, type Planner, type Viewer } from "../src/room";
 
 /** 观战用的机器人对打：开始计时（不开定时器），接上一个看全部的连接。 */
 async function room(seed: number, speed = 1) {
@@ -117,5 +117,99 @@ describe("玩的对局", () => {
         r.advance(1000 + (idleSeconds + 1) * 1000);
         expect(r.done).toBe(true);
         expect(done).toBe(1);
+    });
+});
+
+/** 开一局、接管 team 0 的一名队员、本队和对方各接一个连接，把购买阶段过完。 */
+async function playing(planner?: Planner) {
+    const r = await Room.create({ seed: 9, code: "ABCD", planner });
+    r.start(0, false);
+    const agent = r.seat("u1", "Rook", 0);
+    if (!agent) throw new Error("没有位子");
+    const mine = viewer(0, agent);
+    const theirs = viewer(1, null);
+    r.attach(mine.v);
+    r.attach(theirs.v);
+    let t = 0;
+    for (; t <= 16_000; t += 50) r.advance(t);
+    const run = (ms: number) => {
+        for (const end = t + ms; t < end;) r.advance((t += 50));
+    };
+    const last = () => snapshots(mine.messages).at(-1);
+    return { r, agent, mine, theirs, run, last, now: () => t };
+}
+
+const eventsOf = (messages: ServerMessage[]) => snapshots(messages).flatMap(s => s.events);
+const unanswered: (r: PlanResponse) => void = () => {};
+
+describe("指挥", () => {
+    it("打字指令交给智能体：等回话时显示在想，回来以后照计划走，回话只有本队看得见", async () => {
+        const requests: PlanRequest[] = [];
+        let answer: (r: PlanResponse) => void = unanswered;
+        const planner: Planner = req => {
+            requests.push(req);
+            return new Promise(resolve => (answer = resolve));
+        };
+        const { r, agent, mine, theirs, run, last, now } = await playing(planner);
+        const pending = r.say(agent, "u1", "去 B 点守着", now());
+        run(100);
+        expect(last()?.you?.thinking).toBe(true);
+        expect(requests[0]).toMatchObject({ userId: "u1", room: "ABCD", text: "去 B 点守着", previous: null });
+        expect(requests[0]?.context.places).toContain("B点");
+        expect(requests[0]?.context.me.name).toBe("Rook");
+        answer({ plan: { say: "收到，去 B 点", steps: [{ do: "go", to: "B点" }, { do: "hold" }] } });
+        expect(await pending).toBeNull();
+        run(100);
+        expect(last()?.you?.thinking).toBe(false);
+        expect(last()?.you?.plan).toMatchObject({
+            say: "收到，去 B 点",
+            source: "text",
+            index: 0,
+            steps: ["前往 B点", "原地守住"]
+        });
+        expect(last()?.you?.order?.place).toBe("B点");
+        expect(eventsOf(mine.messages)).toContainEqual({ type: "said", agent, text: "收到，去 B 点" });
+        expect(eventsOf(theirs.messages).some(e => e.type === "said")).toBe(false);
+        r.stop();
+    });
+
+    it("1.5 秒内只接一条；没有智能体时回 model_not_configured；智能体出错原样回", async () => {
+        const { r, agent, now } = await playing(async () => ({ error: "model_failed" }));
+        expect(await r.say(agent, "u1", "去 A", now())).toBe("model_failed");
+        expect(await r.say(agent, "u1", "去 A", now() + 500)).toBe("too_fast");
+        r.stop();
+        const bare = await playing();
+        expect(await bare.r.say(bare.agent, "u1", "去 A", bare.now())).toBe("model_not_configured");
+        bare.r.stop();
+    });
+
+    it("战术按钮不经过大模型；标点全队看得见、对方看不见；画的路线一段一段走", async () => {
+        const { r, agent, mine, theirs, run, last } = await playing();
+        r.tactic(agent, "go-a");
+        run(100);
+        expect(last()?.you?.plan).toMatchObject({ say: "去 A 点", source: "tactic" });
+        expect(eventsOf(mine.messages)).toContainEqual({ type: "said", agent, text: "去 A 点" });
+
+        const floor = levelHeight(researchFacility, 0);
+        r.mark(agent, { x: 58, y: floor, z: 80 });
+        run(100);
+        expect(eventsOf(mine.messages).find(e => e.type === "mark")).toMatchObject({ by: agent, place: "管廊" });
+        expect(eventsOf(theirs.messages).some(e => e.type === "mark")).toBe(false);
+
+        expect(
+            r.route(agent, [
+                { x: 58, y: floor, z: 80 },
+                { x: -40, y: 0, z: -40 }
+            ])
+        ).toBeNull();
+        run(100);
+        expect(last()?.you?.plan).toMatchObject({ source: "route", steps: ["前往 管廊", "守在 管廊"] });
+        expect(
+            r.route(agent, [
+                { x: -40, y: 0, z: -40 },
+                { x: -41, y: 0, z: -41 }
+            ])
+        ).toBe("unreachable");
+        r.stop();
     });
 });

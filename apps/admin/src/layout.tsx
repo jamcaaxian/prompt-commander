@@ -3,11 +3,13 @@ import { SimpleForm } from "@pc/ui/components/simple-form";
 import { ApiFailure, getJson, sendJson, userView } from "@pc/protocol";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet } from "@tanstack/react-router";
-import { ScrollText, Settings2, Users } from "lucide-react";
+import { BrainCircuit, ChartColumn, ScrollText, Settings2, Users } from "lucide-react";
 
 const nav = [
     { to: "/users", label: "用户", icon: Users },
     { to: "/site", label: "站点设置", icon: Settings2 },
+    { to: "/model", label: "模型设置", icon: BrainCircuit },
+    { to: "/model-usage", label: "模型用量", icon: ChartColumn },
     { to: "/audit-logs", label: "审计日志", icon: ScrollText }
 ] as const;
 

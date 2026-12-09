@@ -1,1 +1,1 @@
-{ "extends": "@pc/tsconfig/node.json", "include": ["src", "tsdown.config.ts"] }
+{ "extends": "@pc/tsconfig/node.json", "include": ["src", "test", "tsdown.config.ts", "vitest.config.ts"] }

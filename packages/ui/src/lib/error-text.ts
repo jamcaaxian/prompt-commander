@@ -27,7 +27,10 @@ const playText: Record<PlayErrorCode, string> = {
     rooms_full: "同时开着的对局太多了，请稍后再试",
     room_not_found: "房间号不存在，或者这一局已经结束",
     team_full: "这一队已经没有空位",
-    unreachable: "无法到达该位置"
+    unreachable: "无法到达该位置",
+    model_not_configured: "尚未配置大模型，打字指令暂不可用，请用战术按钮或点地面指挥",
+    model_failed: "队员没听清，请再说一次",
+    too_fast: "指令太快了，请稍等片刻"
 };
 
 /** 对局服务发来的错误码转成给人看的一句话。 */

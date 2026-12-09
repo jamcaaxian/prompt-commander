@@ -1,12 +1,14 @@
-// 跟对局服务的连接：模拟在服务器上跑，这里只收快照和事件、发指令和购买。
+// 跟对局服务的连接：模拟在服务器上跑，这里只收快照和事件、发指令（点地面、战术、打字、标点、路线）和购买。
 // 画面在最近两张快照之间插值（快照每秒 20 张）。
 import {
     snapshotRate,
     type MatchEvent,
     type MatchSnapshot,
     type OrderView,
+    type PlanView,
     type PlayErrorCode,
     type RosterEntry,
+    type TacticId,
     type TeamId
 } from "@pc/protocol";
 import { tickRate, type WeaponId } from "@pc/sim/rules";
@@ -35,8 +37,12 @@ export class NetMatch {
     roster: RosterEntry[];
     prev: MatchSnapshot;
     curr: MatchSnapshot;
-    /** 你的队员这一刻的指令（服务端算好的路线） */
+    /** 你的队员这一刻要去的点（服务端算好的路线） */
     order: OrderView | null = null;
+    /** 你的队员正在执行的计划 */
+    plan: PlanView | null = null;
+    /** 打字指令发出去了，在等大模型回话 */
+    thinking = false;
     /** 这回合在购买面板上点过没有；没点过的话购买结束时替你自动买 */
     touched = false;
     /** 这回合开始时你手里的枪：换回它不花钱，也不退钱 */
@@ -68,6 +74,8 @@ export class NetMatch {
                 this.arrived = performance.now();
                 if (m.you) {
                     this.order = m.you.order;
+                    this.plan = m.you.plan;
+                    this.thinking = m.you.thinking;
                     this.touched = m.you.touched;
                     this.carried = m.you.carried;
                 }
@@ -140,7 +148,28 @@ export class NetMatch {
 
     release() {
         this.order = null;
+        this.plan = null;
         this.send({ type: "release" });
+    }
+
+    /** 打字下指令，交给大模型翻译成计划。 */
+    say(text: string) {
+        this.thinking = true;
+        this.send({ type: "say", text });
+    }
+
+    tactic(id: TacticId) {
+        this.send({ type: "tactic", id });
+    }
+
+    /** 标点：全队看得见。 */
+    mark(point: { x: number; y: number; z: number }) {
+        this.send({ type: "mark", x: point.x, y: point.y, z: point.z });
+    }
+
+    /** 画了一条路线（2 到 16 个点）。 */
+    route(points: { x: number; y: number; z: number }[]) {
+        this.send({ type: "route", points: points.map(p => ({ x: p.x, y: p.y, z: p.z })) });
     }
 
     buy(wish: Buy) {

@@ -13,6 +13,7 @@ export const teamId = z.union([z.literal(0), z.literal(1)]);
 export type TeamId = z.infer<typeof teamId>;
 export const sides = ["attack", "defend"] as const;
 export const sideSchema = z.enum(sides);
+export type Side = z.infer<typeof sideSchema>;
 export const siteIdSchema = z.enum(["A", "B"]);
 export const weaponIds = ["pistol", "smg", "rifle", "sniper"] as const;
 export const weaponIdSchema = z.enum(weaponIds);
@@ -103,7 +104,11 @@ export const matchEvent = z.discriminatedUnion("type", [
     }),
     z.object({ type: z.literal("half-time") }),
     z.object({ type: z.literal("match-end"), winner: teamId }),
-    z.object({ type: z.literal("stuck"), agent: z.string(), teleported: z.boolean(), place: z.string().nullable() })
+    z.object({ type: z.literal("stuck"), agent: z.string(), teleported: z.boolean(), place: z.string().nullable() }),
+    /** 队员回了一句话（头顶冒出来）；只发给本队 */
+    z.object({ type: z.literal("said"), agent: z.string(), text: z.string() }),
+    /** 玩家在地图上标了一个点；只发给本队 */
+    z.object({ type: z.literal("mark"), by: z.string(), ...point, place: z.string().nullable() })
 ]);
 export type MatchEvent = z.infer<typeof matchEvent>;
 
@@ -144,12 +149,54 @@ export const orderView = z.object({
 });
 export type OrderView = z.infer<typeof orderView>;
 
-/** 只发给指挥这名队员的玩家：指令、这回合在购买面板上点过没有（没点过到时自动买）、回合开始时手里的枪（换回不花钱、不退钱）。 */
-export const youView = z.object({ order: orderView.nullable(), touched: z.boolean(), carried: weaponIdSchema });
+/** 你的队员正在执行的计划：回话、每一步的说明、走到第几步了、计划从哪来。 */
+export const planView = z.object({
+    say: z.string().nullable(),
+    steps: z.array(z.string()),
+    index: z.int(),
+    source: z.enum(["click", "route", "tactic", "text"])
+});
+export type PlanView = z.infer<typeof planView>;
+
+/** 战术按钮：按攻守和阶段显示不同的几个。 */
+export const tacticIds = [
+    "go-a",
+    "go-b",
+    "follow",
+    "hold",
+    "plant",
+    "guard",
+    "hold-a",
+    "hold-b",
+    "retake",
+    "defuse"
+] as const;
+export const tacticIdSchema = z.enum(tacticIds);
+export type TacticId = z.infer<typeof tacticIdSchema>;
+
+/**
+ * 只发给指挥这名队员的玩家：要去的点和路线、正在执行的计划、这回合在购买面板上点过没有（没点过到时自动买）、
+ * 回合开始时手里的枪（换回不花钱、不退钱）、是不是正在等大模型回话。
+ */
+export const youView = z.object({
+    order: orderView.nullable(),
+    plan: planView.nullable(),
+    thinking: z.boolean(),
+    touched: z.boolean(),
+    carried: weaponIdSchema
+});
 export type YouView = z.infer<typeof youView>;
 
 /** 对局里的错误码，文案在前端。 */
-export const playErrorCodes = ["rooms_full", "room_not_found", "team_full", "unreachable"] as const;
+export const playErrorCodes = [
+    "rooms_full",
+    "room_not_found",
+    "team_full",
+    "unreachable",
+    "model_not_configured",
+    "model_failed",
+    "too_fast"
+] as const;
 export type PlayErrorCode = (typeof playErrorCodes)[number];
 
 export const serverMessage = z.discriminatedUnion("type", [
@@ -197,6 +244,14 @@ export const clientMessage = z.discriminatedUnion("type", [
     z.object({ type: z.literal("order"), ...point }),
     /** 撤销指令，队员回到队伍计划。 */
     z.object({ type: z.literal("release") }),
+    /** 打字下指令，由大模型翻译成计划。 */
+    z.object({ type: z.literal("say"), text: z.string().trim().min(1).max(80) }),
+    /** 按了战术按钮。 */
+    z.object({ type: z.literal("tactic"), id: tacticIdSchema }),
+    /** 在地图上标点：全队看得见，你的队员和附近的机器人队友会盯住那里。 */
+    z.object({ type: z.literal("mark"), ...point }),
+    /** 画了一条路线：队员沿这些点走，走到最后一个点守住。 */
+    z.object({ type: z.literal("route"), points: z.array(z.object(point)).min(2).max(16) }),
     /** 购买阶段买东西，规则见模拟的 Intent.buy（本回合买的能退）。 */
     z.object({
         type: z.literal("buy"),

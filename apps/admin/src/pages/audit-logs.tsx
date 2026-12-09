@@ -8,7 +8,9 @@ import { PageTitle } from "../layout";
 const actionText: Record<string, string> = {
     "admin.setup": "创建管理员",
     "user.update": "修改用户",
-    "site.update": "修改站点设置"
+    "site.update": "修改站点设置",
+    "model.update": "修改模型设置",
+    "model.clear-key": "清除模型 Key"
 };
 const size = 50;
 

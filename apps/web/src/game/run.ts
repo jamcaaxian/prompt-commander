@@ -7,8 +7,9 @@ import { rules, weapons, type WeaponId } from "@pc/sim/rules";
 import * as THREE from "three";
 import { Sound } from "./audio";
 import { CameraRig } from "./camera";
-import { Effects } from "./fx";
-import { Hud, reasonText } from "./hud";
+import { CommandBar, planHtml } from "./command";
+import { Effects, markSeconds } from "./fx";
+import { esc, Hud, reasonText } from "./hud";
 import { Minimap } from "./minimap";
 import { NetMatch, PlayError, type Entry } from "./net";
 import { createView } from "./render";
@@ -192,6 +193,12 @@ async function boot(options: GameOptions, defer: (fn: () => void) => void, stopp
         string,
         { x: number; y: number; z: number; level: number; at: number; visible: boolean }
     >();
+    /** 队员的回话（头顶气泡），到 until 为止 */
+    const said = new Map<string, { text: string; until: number }>();
+    /** 本队的标点 */
+    let marks: { x: number; y: number; z: number; level: number; color: string; at: number }[] = [];
+    /** 正在画的路线（地图坐标） */
+    let draft: THREE.Vector3[] | null = null;
 
     const levelOf = (y: number) => levelAt(map, y);
     const sideColorCss = (team: TeamId) => (net.curr.attackTeam === team ? ATK_CSS : DEF_CSS);
@@ -221,6 +228,21 @@ async function boot(options: GameOptions, defer: (fn: () => void) => void, stopp
     });
     const ui = hud;
     defer(() => ui.dispose());
+    const alive = () => net.curr.agents.find(a => a.id === myId)?.alive ?? false;
+    const bar = new CommandBar({
+        tactic: id => {
+            if (!alive()) return ui.toast("队员已阵亡，下回合恢复指挥");
+            net.tactic(id);
+            lastPath = 0;
+            sound.ui();
+        },
+        say: text => {
+            if (!alive()) return ui.toast("队员已阵亡，下回合恢复指挥");
+            net.say(text);
+            sound.ui();
+        }
+    });
+    defer(() => bar.dispose());
 
     // —— 事件 ——
     net.onEvents((events: MatchEvent[], s: MatchSnapshot) => {
@@ -279,6 +301,20 @@ async function boot(options: GameOptions, defer: (fn: () => void) => void, stopp
                     sound.explosion(where(at));
                     break;
                 }
+                case "said":
+                    said.set(e.agent, { text: e.text, until: time + 4 });
+                    break;
+                case "mark": {
+                    const at = new THREE.Vector3(e.x, e.y, e.z);
+                    const color = e.by === myId ? "#ffffff" : sideColorCss(myTeam);
+                    marks.push({ x: e.x, y: e.y, z: e.z, level: levelOf(e.y), color, at: time });
+                    fx.mark(at, color);
+                    if (e.by !== myId) {
+                        ui.toast(`${nameOf(e.by)} 标记了 ${e.place ?? "一个位置"}`);
+                        sound.ui();
+                    }
+                    break;
+                }
                 case "bomb-dropped":
                     if (s.attackTeam === myTeam) ui.toast(`${nameOf(e.by)} 掉落了炸弹`);
                     break;
@@ -288,6 +324,8 @@ async function boot(options: GameOptions, defer: (fn: () => void) => void, stopp
                     rig.recenter();
                     fx.clearAll();
                     lastSeen.clear();
+                    said.clear();
+                    marks = [];
                     const attack = e.attackTeam === myTeam;
                     ui.banner(
                         `第 ${e.round} 回合`,
@@ -330,8 +368,9 @@ async function boot(options: GameOptions, defer: (fn: () => void) => void, stopp
     });
 
     // —— 输入 ——
+    // 场景里：左键点地面移动，左键拖动平移镜头，Shift 加左键拖动画路线，右键点一下标点，滚轮缩放。
     const ndc = new THREE.Vector2();
-    let down: { x: number; y: number; button: number; moved: boolean } | null = null;
+    let down: { x: number; y: number; button: number; moved: boolean; route: boolean } | null = null;
     let soundOffByUser = false;
     const enableSound = () => {
         if (!sound.enabled && !soundOffByUser && sound.enable()) {
@@ -348,14 +387,67 @@ async function boot(options: GameOptions, defer: (fn: () => void) => void, stopp
         target.addEventListener(type, fn, opts);
         defer(() => target.removeEventListener(type, fn, opts));
     };
+    /** 屏幕上这一点落在镜头所在那一层地面上的位置 */
+    const groundAt = (e: MouseEvent): THREE.Vector3 | null => {
+        ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+        const h = levelHeight(map, rig.viewLevel);
+        const p = rig.pick(ndc, h);
+        return p ? new THREE.Vector3(p.x, h, p.z) : null;
+    };
+    /** 画路线：离上一个点 1.5 米以上才加一个点 */
+    const extendDraft = (p: THREE.Vector3 | null) => {
+        if (!p || !draft) return;
+        const lastPoint = draft.at(-1);
+        if (lastPoint && lastPoint.distanceTo(p) < 1.5) return;
+        draft.push(p);
+        fx.setDraft(draft, sideColor(myTeam));
+    };
+    /** 画完路线：两个点以上发出去（最多 16 个，均匀挑），只有一个点就当点了一下地面 */
+    const finishDraft = () => {
+        const points = draft;
+        draft = null;
+        if (!points || points.length === 0) return;
+        if (points.length === 1) {
+            fx.setDraft(null, 0xffffff);
+            const only = points[0];
+            if (only) moveTo(only);
+            return;
+        }
+        if (!alive()) {
+            fx.setDraft(null, 0xffffff);
+            ui.toast("队员已阵亡，下回合恢复指挥");
+            return;
+        }
+        const n = Math.min(16, points.length);
+        const picked = Array.from(
+            { length: n },
+            (_, i) => points[Math.round((i * (points.length - 1)) / (n - 1))]
+        ).filter(p => p !== undefined);
+        fx.setDraft(points, sideColor(myTeam), true);
+        net.route(picked);
+        lastPath = 0;
+        sound.ui();
+    };
+    const markAt = (p: THREE.Vector3 | null) => {
+        if (!p) return;
+        if (!alive()) return ui.toast("队员已阵亡，下回合恢复指挥");
+        net.mark(p);
+        sound.ui();
+    };
     listen(canvas, "contextmenu", e => e.preventDefault());
     listen(canvas, "pointerdown", e => {
         enableSound();
         canvas.setPointerCapture(e.pointerId);
-        down = { x: e.clientX, y: e.clientY, button: e.button, moved: false };
+        const route = e.button === 0 && e.shiftKey;
+        down = { x: e.clientX, y: e.clientY, button: e.button, moved: false, route };
+        if (route) {
+            draft = [];
+            extendDraft(groundAt(e));
+        }
     });
     listen(canvas, "pointermove", e => {
         if (!down) return;
+        if (down.route) return extendDraft(groundAt(e));
         const dx = e.clientX - down.x,
             dy = e.clientY - down.y;
         if (!down.moved && Math.hypot(dx, dy) < 6) return;
@@ -369,9 +461,13 @@ async function boot(options: GameOptions, defer: (fn: () => void) => void, stopp
         const d = down;
         down = null;
         canvas.classList.remove("drag");
-        if (!d || d.moved || d.button !== 0) return;
-        ndc.set((e.clientX / innerWidth) * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
-        command(ndc);
+        if (!d) return;
+        if (d.route) return finishDraft();
+        if (d.moved) return;
+        if (d.button === 0) {
+            const p = groundAt(e);
+            if (p) moveTo(p);
+        } else if (d.button === 2) markAt(groundAt(e));
     });
     listen(
         canvas,
@@ -384,6 +480,7 @@ async function boot(options: GameOptions, defer: (fn: () => void) => void, stopp
     );
     const onKey = (e: KeyboardEvent) => {
         if (e.target instanceof HTMLInputElement) return;
+        if (bar.handleKey(e)) return;
         if (e.code === "Space") {
             e.preventDefault();
             rig.recenter();
@@ -396,19 +493,15 @@ async function boot(options: GameOptions, defer: (fn: () => void) => void, stopp
     addEventListener("keydown", onKey);
     defer(() => removeEventListener("keydown", onKey));
 
-    function command(at: THREE.Vector2) {
-        const me = net.curr.agents.find(a => a.id === myId);
-        if (!me?.alive) {
+    function moveTo(p: THREE.Vector3) {
+        if (!alive()) {
             ui.toast("队员已阵亡，下回合恢复指挥");
             return;
         }
-        const h = levelHeight(map, rig.viewLevel);
-        const p = rig.pick(at, h);
-        if (!p) return;
-        net.command({ x: p.x, y: h, z: p.z });
+        net.command(p);
         lastPath = 0;
         sound.ui();
-        if (net.curr.phase === "buy") ui.toast("回合开始后才能移动");
+        if (net.curr.phase === "buy") ui.toast("回合开始后出发");
     }
 
     listen(el("qHigh"), "click", () => setQuality("high"));
@@ -436,10 +529,40 @@ async function boot(options: GameOptions, defer: (fn: () => void) => void, stopp
             () => ui.toast(`房间号 ${net.room}`)
         );
     });
+    // 小地图：左键镜头跳过去（按住拖动跟着走），右键标点，Shift 加左键拖动画路线；都在小地图正显示的那一层
     const mini = canvasEl("minimap");
-    listen(mini, "click", e => {
+    let miniDown: { button: number; route: boolean } | null = null;
+    const miniAt = (e: MouseEvent) => {
         const p = minimap.toMap(e);
-        rig.jump(p.x, p.z, rig.viewLevel);
+        return new THREE.Vector3(p.x, levelHeight(map, rig.viewLevel), p.z);
+    };
+    listen(mini, "contextmenu", e => e.preventDefault());
+    listen(mini, "pointerdown", e => {
+        enableSound();
+        mini.setPointerCapture(e.pointerId);
+        const route = e.button === 0 && e.shiftKey;
+        miniDown = { button: e.button, route };
+        if (route) {
+            draft = [];
+            extendDraft(miniAt(e));
+        } else if (e.button === 0) {
+            const p = miniAt(e);
+            rig.jump(p.x, p.z, rig.viewLevel);
+        }
+    });
+    listen(mini, "pointermove", e => {
+        if (!miniDown) return;
+        if (miniDown.route) extendDraft(miniAt(e));
+        else if (miniDown.button === 0) {
+            const p = miniAt(e);
+            rig.jump(p.x, p.z, rig.viewLevel);
+        }
+    });
+    listen(mini, "pointerup", e => {
+        const d = miniDown;
+        miniDown = null;
+        if (d?.route) finishDraft();
+        else if (d?.button === 2) markAt(miniAt(e));
     });
     const tabs = [el("lv0"), el("lv1")];
     tabs.forEach((t, i) =>
@@ -636,14 +759,23 @@ async function boot(options: GameOptions, defer: (fn: () => void) => void, stopp
         if (time - lastHud > 0.1) {
             lastHud = time;
             ui.top(s, myTeam, myId, watching, sideColorCss);
+            const plan = net.plan;
             let orderText = "自主行动：执行队伍计划";
             if (!me?.alive) orderText = "已阵亡 · 等待下一回合";
-            else if (order) {
-                const place = order.place ?? "该位置";
-                orderText = order.arrived ? `指令：<b>驻守 ${place}</b>` : `指令：<b>前往 ${place}</b>`;
-            }
-            if (me?.action) orderText = me.action === "plant" ? "<b>正在下包…</b>" : "<b>正在拆包…</b>";
-            ui.me(me, orderText, order !== null && (me?.alive ?? false), sideColorCss(myTeam));
+            else if (net.thinking) orderText = "<b>思考中…</b>";
+            else if (plan) orderText = planHtml(plan, esc);
+            if (me?.alive && me.action) orderText = me.action === "plant" ? "<b>正在下包…</b>" : "<b>正在拆包…</b>";
+            const reply = said.get(myId);
+            if (me?.alive && reply && reply.until > time)
+                orderText = `<span>${orderText}<span class="said">“${esc(reply.text)}”</span></span>`;
+            ui.me(me, orderText, plan !== null && (me?.alive ?? false), sideColorCss(myTeam));
+            bar.update({
+                side: s.attackTeam === myTeam ? "attack" : "defend",
+                phase: s.phase,
+                alive: me?.alive ?? false,
+                bomb: me?.bomb ?? false,
+                thinking: net.thinking
+            });
             ui.buy(s, me?.alive ? me : undefined, net.touched, s.attackTeam !== myTeam, net.carried);
             const watchedName = watching ? nameOf(watching) : "";
             ui.camera(
@@ -671,8 +803,11 @@ async function boot(options: GameOptions, defer: (fn: () => void) => void, stopp
                 bomb: "x" in b ? { x: b.x, z: b.z, level: levelOf(b.y) } : null,
                 view: { x: rig.focus.x, z: rig.focus.z, w: viewH * rig.camera.aspect * Math.sin(rig.pitch), h: viewH },
                 order: order ? { x: order.x, z: order.z, level: levelOf(order.y) } : null,
+                marks: marks.map(m => ({ ...m, age: time - m.at })),
+                draft: draft?.map(p => ({ x: p.x, z: p.z, level: levelOf(p.y) })) ?? null,
                 time
             });
+            marks = marks.filter(m => time - m.at < markSeconds);
         }
 
         // 头顶名字：本方活着的人
@@ -686,12 +821,15 @@ async function boot(options: GameOptions, defer: (fn: () => void) => void, stopp
             v.set(p.x, p.y + 2.15, p.z).project(rig.camera);
             if (v.z > 1) continue;
             const note =
-                a.action === "plant" ? "下包中"
+                a.id === myId && net.thinking ? "思考中"
+                : a.action === "plant" ? "下包中"
                 : a.action === "defuse" ? "拆包中"
                 : a.bomb ? "持包"
                 : "";
+            const bubble = said.get(a.id);
             tags.push({
                 id: a.id,
+                said: bubble && bubble.until > time ? bubble.text : "",
                 name: a.id === myId ? `${a.name} · 你` : a.name,
                 x: ((v.x + 1) / 2) * innerWidth,
                 y: ((1 - v.y) / 2) * innerHeight,

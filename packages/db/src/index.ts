@@ -19,3 +19,5 @@ export type Db = ReturnType<typeof createDb>["db"];
 export async function migrate(db: Db, folder: string) {
     await runMigrations(db, { migrationsFolder: path.resolve(folder) });
 }
+export { Secrets } from "./secrets";
+export * from "./model";

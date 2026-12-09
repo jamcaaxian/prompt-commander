@@ -17,7 +17,6 @@
 !.git/HEAD
 !.git/refs/heads
 !.git/packed-refs
-.github
 .claude
 docs
 infra

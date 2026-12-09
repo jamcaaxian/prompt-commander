@@ -20,7 +20,7 @@ docker compose logs api       # 第一次启动：找 /setup?token=…，在站�
   `gunzip -c backups/<文件>.sql.gz | docker compose exec -T postgres psql -U prompt_commander prompt_commander`，
   然后 `docker compose start api match`。
 - Docker 转发端口时（docker-proxy、Docker Desktop）看不到真实的客户端地址，局域网里所有人都是同一个 IP，所以单机部署把按 IP 的限流放大了 50 倍（`IP_LIMIT_SCALE`）；按邮箱的登录限流不变。
-- 不想在本机构建时，在 `.env` 里填 `SERVER_IMAGE` / `WEB_IMAGE`，用打版本标签时推到 GHCR 的镜像（只有 linux/amd64）。
+- 不想在本机构建时，在 `.env` 里填 `SERVER_IMAGE` / `WEB_IMAGE`，用别处构建好的镜像。仓库不用 GitHub Actions，没有现成的 GHCR 镜像（[ADR-0012](adr/0012-no-github-actions.md)）。
 
 ### Windows 局域网主机（正式服和测试服）
 

@@ -10,7 +10,7 @@ ARG CADDY_IMAGE=public.ecr.aws/docker/library/caddy:2.11.4-alpine@sha256:6aeddd4
 
 FROM ${NODE_IMAGE} AS build
 # 依赖从国内的 npm 镜像下载：服务器直连 registry.npmjs.org 很慢。装的仍是锁文件里的版本，由校验和把关。
-# 海外构建（GitHub Actions）传 --build-arg NPM_REGISTRY=https://registry.npmjs.org
+# 在海外的机器上构建时传 --build-arg NPM_REGISTRY=https://registry.npmjs.org
 ARG NPM_REGISTRY=https://registry.npmmirror.com
 # devEngines.runtime 的 Node 按锁文件里 nodejs.org 的地址下载，国内几 KB/s：构建时换成镜像地址，下回来的文件仍由
 # 锁文件里的 sha256 校验。海外构建传 --build-arg NODE_MIRROR=https://nodejs.org/download/release/（等于不换）

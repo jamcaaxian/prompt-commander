@@ -1,6 +1,6 @@
 # 用 Docker 部署：一个服务端镜像、一个入口镜像、两种编排
 
-**状态：** 已采纳，2026-12-08。Windows 用 Docker Desktop 的部分被 [ADR-0010](0010-windows-lan-host-wsl-docker.md) 取代（2026-12-09）。
+**状态：** 已采纳，2026-12-08。Windows 用 Docker Desktop 的部分被 [ADR-0010](0010-windows-lan-host-wsl-docker.md) 取代（2026-12-09）；GitHub Actions 推 GHCR 镜像的部分被 [ADR-0012](0012-no-github-actions.md) 取代（2026-12-09）。
 
 ## 背景
 

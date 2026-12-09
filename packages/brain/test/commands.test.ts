@@ -38,6 +38,7 @@ describe("地名", () => {
         expect(places.find("中路")?.name).toBe("中庭");
         expect(places.find("去中路看看有没有人")?.name).toBe("中庭");
         expect(places.names()).not.toContain("中路");
+        expect(places.aliases()).toMatchObject({ 中路: "中庭", A包点: "A点" });
         const a = places.find("管廊");
         expect(a && places.callout(a.pos)).toBe("管廊");
     });

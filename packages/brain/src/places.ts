@@ -39,6 +39,16 @@ export class Places {
         }
     }
 
+    /** 地图上的别名 → 正式地名（给大模型看的）。 */
+    aliases(): Record<string, string> {
+        const out: Record<string, string> = {};
+        for (const [alias, name] of Object.entries(this.map.aliases)) {
+            const named = this.find(alias);
+            if (named?.name === name) out[alias] = name;
+        }
+        return out;
+    }
+
     /** 所有能用的地名（给大模型看的）。 */
     names(): string[] {
         return [...new Set([...this.byName.values()].map(p => p.name))];

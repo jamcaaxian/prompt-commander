@@ -61,6 +61,8 @@ export const commandContext = z.object({
     }),
     /** 能用的地点名 */
     places: z.array(z.string()),
+    /** 玩家常说的叫法 → 正式地名（「中路」→「中庭」）。 */
+    aliases: z.record(z.string(), z.string()),
     /** 你的队员正在执行的计划（没有就是 null） */
     current: z.string().nullable()
 });

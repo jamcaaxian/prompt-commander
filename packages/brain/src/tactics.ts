@@ -147,6 +147,7 @@ export function commandContext(
             site: "site" in b ? b.site : null
         },
         places: places.names(),
+        aliases: places.aliases(),
         current
     };
 }

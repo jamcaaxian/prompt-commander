@@ -17,6 +17,7 @@ const context: CommandContext = {
     enemies: [],
     bomb: { state: "carried", place: "货场", site: null },
     places: ["A点", "B点", "A小道", "中庭"],
+    aliases: { 中路: "中庭" },
     current: null
 };
 const request: PlanRequest = { userId: "u1", room: "ABCD", text: "从 A小道摸过去下包", context, previous: null };
@@ -125,6 +126,7 @@ describe("plan", () => {
         expect(sent?.thinking).toEqual({ type: "disabled" });
         expect(sent?.response_format).toEqual({ type: "json_object" });
         expect(JSON.stringify(sent?.messages)).toContain("可用地点：A点、B点、A小道、中庭");
+        expect(JSON.stringify(sent?.messages)).toContain("地名别名：中路=中庭");
         expect(calls).toEqual([
             expect.objectContaining({
                 status: "ok",

@@ -32,7 +32,7 @@ say：你的回话，不超过 20 个字，口语，像队员在语音里回一�
 {"do":"auto"}：不再听具体指令，自己判断
 
 规则：
-- 地点名只能从「可用地点」里原样照抄，队友名字只能用「队友」里的。
+- 地点名只能从「可用地点」里原样照抄，队友名字只能用「队友」里的。玩家说的是「地名别名」里的叫法时，换成对应的正式地名。
 - 开枪、换枪、躲子弹由你自己处理，不写进计划。
 - 指令跟对局无关，或者听不懂，就在 say 里说一句，steps 给空数组。
 - 只输出 JSON，不写解释，不用 Markdown。`;
@@ -57,6 +57,8 @@ function describe(c: CommandContext): string {
         `正在执行：${c.current ?? "无"}`,
         `可用地点：${c.places.join("、")}`
     ];
+    const aliases = Object.entries(c.aliases);
+    if (aliases.length > 0) lines.push(`地名别名：${aliases.map(([alias, name]) => `${alias}=${name}`).join("、")}`);
     return lines.join("\n");
 }
 

@@ -1,10 +1,12 @@
 import { Badge } from "@pc/ui/components/badge";
 import { Button } from "@pc/ui/components/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@pc/ui/components/card";
+import { Input } from "@pc/ui/components/input";
 import { cn } from "@pc/ui/lib/utils";
+import { roomCodeSchema, type TeamId } from "@pc/protocol";
 import { useSuspenseQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { useState, type FormEvent } from "react";
 import { meQuery } from "../lib/session";
 import { useMatchLink } from "../lib/play";
 
@@ -23,22 +25,76 @@ export function Lobby() {
                         <CardTitle>5v5 爆破</CardTitle>
                         <CardDescription>进攻方在 A 或 B 下包，防守方拆包。每回合一条命，先赢 7 回合。</CardDescription>
                         <CardAction>
-                            <Badge variant="secondary">即将开放</Badge>
+                            <Badge variant="secondary">测试中</Badge>
                         </CardAction>
                     </CardHeader>
-                    <CardContent className="mt-auto flex flex-col items-start gap-4">
+                    <CardContent className="mt-auto flex flex-col items-start gap-5">
                         <p className="text-sm text-muted-foreground">
-                            地图、对局和机器人已经能打了，画面和指挥正在做。现在可以先看一局机器人对打。
+                            你指挥一名队员，其余 9
+                            名是机器人；把房间号发给好友，好友加入后接管一名机器人。指挥栏和智能体在下一步接入。
                         </p>
-                        <Button render={<Link to="/watch" />} nativeButton={false}>
-                            看机器人对打
-                        </Button>
+                        <div className="flex flex-wrap gap-2">
+                            <Button render={<Link to="/game" />} nativeButton={false}>
+                                开一局
+                            </Button>
+                            <Button variant="outline" render={<Link to="/watch" />} nativeButton={false}>
+                                看机器人对打
+                            </Button>
+                        </div>
+                        <JoinRoom />
                     </CardContent>
                 </Card>
 
                 <MatchServerCard key={attempt} onRetry={() => setAttempt(n => n + 1)} />
             </div>
         </div>
+    );
+}
+
+/** 凭好友给的房间号加入：和房主同队，或者做对手。 */
+function JoinRoom() {
+    const navigate = useNavigate();
+    const [code, setCode] = useState("");
+    const [invalid, setInvalid] = useState(false);
+    const join = (team: TeamId) => (event?: FormEvent) => {
+        event?.preventDefault();
+        const room = roomCodeSchema.safeParse(code.trim().toUpperCase());
+        if (!room.success) return setInvalid(true);
+        void navigate({ to: "/game", search: { room: room.data, team } });
+    };
+    return (
+        <form className="flex w-full flex-col gap-2" onSubmit={join(0)}>
+            <label htmlFor="room-code" className="text-sm font-medium">
+                加入好友的对局
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+                <Input
+                    id="room-code"
+                    className="w-28 font-mono tracking-widest uppercase placeholder:font-sans placeholder:tracking-normal"
+                    placeholder="房间号"
+                    maxLength={4}
+                    autoComplete="off"
+                    aria-invalid={invalid || undefined}
+                    aria-describedby={invalid ? "room-code-error" : undefined}
+                    value={code}
+                    onChange={e => {
+                        setCode(e.target.value);
+                        setInvalid(false);
+                    }}
+                />
+                <Button type="submit" variant="secondary">
+                    同队加入
+                </Button>
+                <Button type="button" variant="outline" onClick={join(1)}>
+                    做对手
+                </Button>
+            </div>
+            {invalid && (
+                <p id="room-code-error" className="text-sm text-destructive">
+                    房间号是 4 位字母或数字
+                </p>
+            )}
+        </form>
     );
 }
 

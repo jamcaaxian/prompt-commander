@@ -1,76 +1,158 @@
-import { Bots, botRoster } from "@pc/brain";
-import { researchFacility, type GameMap } from "@pc/maps";
-import { loadNav } from "@pc/nav";
-import { snapshotRate, type MatchEvent, type ServerMessage } from "@pc/protocol";
+import { Bots, botRoster, Players, type Buy } from "@pc/brain";
+import { levelAt, researchFacility, type GameMap } from "@pc/maps";
+import { loadNav, type Vec3 } from "@pc/nav";
+import {
+    snapshotRate,
+    type MatchEvent,
+    type MatchSnapshot,
+    type PlayErrorCode,
+    type RosterEntry,
+    type ServerMessage,
+    type TeamId
+} from "@pc/protocol";
 import { Match, tickRate } from "@pc/sim";
+import { visibleTo } from "./events";
 
 export type RoomOptions = {
     seed: number;
+    /** 房间号：玩的对局有，观战用的机器人对打没有 */
+    code?: string | null;
     /** 快进倍数：模拟每秒走 30 × speed 帧，快照仍是每秒 20 次 */
     speed?: number;
     map?: GameMap;
-    send: (message: ServerMessage) => void;
-    /** 整局打完以后调用一次 */
+    /** 整局打完、或者玩的对局里没人了一阵子，房间停下以后调用一次 */
     onDone?: () => void;
 };
+
+/** 在看这一局的一个连接：team 是 null 时看全部（观战机器人对打），否则只看这一队知道的；agent 是他指挥的队员。 */
+export type Viewer = { team: TeamId | null; agent: string | null; send: (message: ServerMessage) => void };
 
 /** 一次最多补这么多帧：进程卡顿过后不一口气追，直接丢掉落下的时间。 */
 const maxCatchUp = 30;
 /** 一局最长的模拟时间（分钟），超过算异常，停下。 */
 const maxMinutes = 45;
+/** 玩的对局里一个人都不在了，等这么久（秒）没人回来就停下。 */
+export const idleSeconds = 60;
 
 /**
- * 一个房间：一局机器人对打，给一个观战的人看。第 4 步起房间里会有玩家。
+ * 一个房间：一局对局。玩家接管某几名队员（发指令、买东西），其余由机器人控制；也可以只是给一个人观战的机器人对打。
  * 模拟按真实时间推进（advance 由定时器驱动，测试里可以直接喂时间），每秒发 20 次快照，
- * 两次快照之间的事件攒起来跟着下一次快照一起发。
+ * 两次快照之间的事件攒起来跟着下一次快照一起发；玩家看到的快照和事件按他的队伍过滤。
  */
-export class BotRoom {
+export class Room {
     readonly seed: number;
+    readonly code: string | null;
     private readonly match: Match;
     private readonly bots: Bots;
+    private readonly players: Players;
     private readonly speed: number;
-    private readonly send: (message: ServerMessage) => void;
     private readonly onDone: (() => void) | undefined;
-    private pending: MatchEvent[] = [];
+    private readonly viewers = new Set<Viewer>();
+    /** 玩家 id → 他接管的队员；断线回来接着指挥这一名 */
+    private readonly seats = new Map<string, string>();
+    private pending: { all: MatchEvent[]; teams: [MatchEvent[], MatchEvent[]] } = { all: [], teams: [[], []] };
     private started = 0;
     /** started 以来已经补上的帧数和发过的快照数 */
     private ticks = 0;
     private snapshots = 0;
     private timer: ReturnType<typeof setInterval> | undefined;
     private finished = false;
+    private emptySince: number | null = null;
 
     private constructor(match: Match, options: RoomOptions) {
         this.match = match;
         this.seed = options.seed;
+        this.code = options.code ?? null;
         this.bots = new Bots(match, options.seed ^ 0x5eed);
+        this.players = new Players(match);
         this.speed = options.speed ?? 1;
-        this.send = options.send;
         this.onDone = options.onDone;
     }
 
-    static async create(options: RoomOptions): Promise<BotRoom> {
+    static async create(options: RoomOptions): Promise<Room> {
         const map = options.map ?? researchFacility;
         const nav = await loadNav(map);
-        return new BotRoom(new Match({ map, nav, seed: options.seed, agents: botRoster() }), options);
+        return new Room(new Match({ map, nav, seed: options.seed, agents: botRoster() }), options);
     }
 
     get done(): boolean {
         return this.finished;
     }
 
-    /** 发开局消息和第一张快照，开始计时；auto 为 false 时不开定时器（测试用）。 */
+    /** 这名队员在哪一队。 */
+    teamOf(agent: string): TeamId {
+        const a = this.match.agent(agent);
+        if (!a) throw new Error(`这一局没有队员 ${agent}`);
+        return a.team;
+    }
+
+    /** 开始计时；auto 为 false 时不开定时器（测试用）。 */
     start(now = performance.now(), auto = true) {
         this.started = now;
+        if (auto) this.timer = setInterval(() => this.advance(performance.now()), 1000 / 60);
+    }
+
+    /** 开始给这个连接发：先发开局（名单、房间号、你是谁），再马上发一张快照。 */
+    attach(viewer: Viewer) {
+        this.viewers.add(viewer);
+        this.emptySince = null;
+        if (viewer.agent) this.players.add(viewer.agent);
         const m = this.match;
-        this.send({
+        viewer.send({
             type: "match-start",
             map: m.map.id,
             seed: this.seed,
             tickRate,
-            roster: m.agents.map(a => ({ id: a.id, name: a.name, team: a.team }))
+            roster: this.roster(),
+            room: this.code,
+            you: viewer.agent,
+            team: viewer.team
         });
-        this.flush();
-        if (auto) this.timer = setInterval(() => this.advance(performance.now()), 1000 / 60);
+        this.sendSnapshot(viewer, new Map(), []);
+    }
+
+    /** 这个连接走了：他指挥的队员交还给机器人（位子给他留着）。 */
+    detach(viewer: Viewer, now = performance.now()) {
+        if (!this.viewers.delete(viewer)) return;
+        if (viewer.agent && ![...this.viewers].some(v => v.agent === viewer.agent)) this.players.remove(viewer.agent);
+        if (this.viewers.size === 0) this.emptySince = now;
+    }
+
+    /**
+     * 玩家接管 team 队的一名队员：他在这一局里接管过的那名优先（不管 team），否则找这一队还没人接管的机器人。
+     * 返回队员 id；这一队满了返回 null。
+     */
+    seat(userId: string, nickname: string, team: TeamId): string | null {
+        const m = this.match;
+        let id = this.seats.get(userId);
+        if (!id) {
+            const taken = new Set(this.seats.values());
+            id = m.agents.find(a => a.team === team && !taken.has(a.id))?.id;
+            if (!id) return null;
+            this.seats.set(userId, id);
+            const agent = m.agent(id);
+            if (agent) agent.name = nickname;
+            const roster = this.roster();
+            for (const v of this.viewers) v.send({ type: "roster", roster });
+        }
+        return id;
+    }
+
+    /** 让队员去这个点：先吸附到导航网格上，离点的那一层太远（点在墙里、悬空）就是去不了。 */
+    order(agent: string, point: Vec3): PlayErrorCode | null {
+        const m = this.match;
+        const to = m.nav.snap(point);
+        if (!to || Math.abs(to.y - point.y) > 3.5) return "unreachable";
+        this.players.order(agent, to, m.nav.grid.callout(levelAt(m.map, to.y), [to.x, to.z]));
+        return null;
+    }
+
+    release(agent: string) {
+        this.players.release(agent);
+    }
+
+    buy(agent: string, wish: Buy) {
+        this.players.buy(agent, wish);
     }
 
     /** 把模拟推进到 now 该到的那一帧，到点了就发快照。 */
@@ -83,12 +165,18 @@ export class BotRoom {
         }
         const m = this.match;
         while (this.ticks < due && m.phase !== "done") {
-            m.step(this.bots.think());
-            this.pending.push(...m.events);
+            const intents = this.bots.think();
+            this.players.apply(intents);
+            m.step(intents);
+            for (const e of m.events) {
+                this.pending.all.push(e);
+                for (const team of [0, 1] as const) if (visibleTo(m, team, e)) this.pending.teams[team].push(e);
+            }
             this.ticks++;
         }
         due = Math.floor(elapsed * snapshotRate);
-        if (m.phase === "done" || m.tick >= maxMinutes * 60 * tickRate) {
+        const idle = this.code !== null && this.emptySince !== null && now - this.emptySince > idleSeconds * 1000;
+        if (m.phase === "done" || m.tick >= maxMinutes * 60 * tickRate || idle) {
             this.flush();
             this.stop();
             this.onDone?.();
@@ -107,8 +195,27 @@ export class BotRoom {
         this.match.destroy();
     }
 
+    private roster(): RosterEntry[] {
+        const humans = new Set(this.seats.values());
+        return this.match.agents.map(a => ({ id: a.id, name: a.name, team: a.team, human: humans.has(a.id) }));
+    }
+
     private flush() {
-        this.send({ type: "snapshot", snapshot: this.match.snapshot(), events: this.pending });
-        this.pending = [];
+        const shots = new Map<TeamId | null, MatchSnapshot>();
+        for (const v of this.viewers) {
+            this.sendSnapshot(v, shots, v.team === null ? this.pending.all : this.pending.teams[v.team]);
+        }
+        this.pending = { all: [], teams: [[], []] };
+    }
+
+    /** 同一队的人用同一张快照（shots 按队伍缓存）。 */
+    private sendSnapshot(v: Viewer, shots: Map<TeamId | null, MatchSnapshot>, events: MatchEvent[]) {
+        let snapshot = shots.get(v.team);
+        if (!snapshot) {
+            snapshot = v.team === null ? this.match.snapshot() : this.match.snapshot(v.team);
+            shots.set(v.team, snapshot);
+        }
+        const you = v.agent ? this.players.view(v.agent) : undefined;
+        v.send({ type: "snapshot", snapshot, events, ...(you ? { you } : {}) });
     }
 }

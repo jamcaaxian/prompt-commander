@@ -1,10 +1,18 @@
 import { createHash, randomInt } from "node:crypto";
 import { createServer, type IncomingMessage } from "node:http";
 import { hostname } from "node:os";
-import { clientMessage, playTicket, type PlayTicket, type ServerMessage } from "@pc/protocol";
+import {
+    clientMessage,
+    playTicket,
+    roomCodeAlphabet,
+    type ClientMessage,
+    type PlayTicket,
+    type ServerMessage,
+    type TeamId
+} from "@pc/protocol";
 import type { Redis } from "ioredis";
 import { WebSocketServer, type RawData, type WebSocket } from "ws";
-import { BotRoom } from "./room";
+import { Room, type Viewer } from "./room";
 
 // 关闭码：4000 段留给应用自己用
 export const closeCodes = { badTicket: 4401, badMessage: 4400 } as const;
@@ -12,7 +20,7 @@ export const closeCodes = { badTicket: 4401, badMessage: 4400 } as const;
 export type MatchOptions = {
     redis: Redis;
     version: string;
-    /** 同时最多跑几局（每个观战的人一局） */
+    /** 同时最多跑几局（玩的对局加上每个观战的人一局） */
     maxRooms?: number;
 };
 
@@ -31,9 +39,33 @@ export function readJson(data: RawData): unknown {
     }
 }
 
+/** 随机一个房间号；跟正在用的撞了就再来。 */
+function newCode(used: ReadonlyMap<string, Room>): string {
+    for (;;) {
+        const code = Array.from({ length: 4 }, () => roomCodeAlphabet[randomInt(roomCodeAlphabet.length)]).join("");
+        if (!used.has(code)) return code;
+    }
+}
+
+/** 一个连接现在在哪一局：房间和他在房间里的身份。 */
+type Seat = { room: Room; viewer: Viewer };
+
+const viewerOf = (ws: WebSocket, team: TeamId | null, agent: string | null): Viewer => ({
+    team,
+    agent,
+    send: message => {
+        if (ws.readyState === ws.OPEN) send(ws, message);
+    }
+});
+
 export function createMatchServer({ redis, version, maxRooms = 16 }: MatchOptions) {
     const id = hostname();
-    const rooms = new Map<WebSocket, BotRoom>();
+    /** 玩的对局，按房间号找 */
+    const games = new Map<string, Room>();
+    /** 观战用的机器人对打，一个连接一局 */
+    const shows = new Set<Room>();
+    const seats = new Map<WebSocket, Seat>();
+    const roomCount = () => games.size + shows.size;
 
     const http = createServer((req, res) => {
         if (req.url === "/healthz") {
@@ -45,7 +77,7 @@ export function createMatchServer({ redis, version, maxRooms = 16 }: MatchOption
                     version,
                     server: id,
                     players: wss.clients.size,
-                    rooms: rooms.size
+                    rooms: roomCount()
                 })
             );
             return;
@@ -81,29 +113,61 @@ export function createMatchServer({ redis, version, maxRooms = 16 }: MatchOption
         );
     });
 
+    /** 离开现在这一局：观战的对局直接停；玩的对局里队员交还给机器人，没人了等一阵子自己停。 */
     const leave = (ws: WebSocket) => {
-        rooms.get(ws)?.stop();
-        rooms.delete(ws);
+        const seat = seats.get(ws);
+        if (!seat) return;
+        seats.delete(ws);
+        seat.room.detach(seat.viewer);
+        if (shows.delete(seat.room)) seat.room.stop();
     };
 
-    // 第 2 步：每个观战的人开一局自己的机器人对打。上一局还在跑就先停掉
+    // 观战：每个观战的人开一局自己的机器人对打。上一局还在跑就先停掉
     async function watch(ws: WebSocket, speed: number) {
         leave(ws);
-        if (rooms.size >= maxRooms) return send(ws, { type: "error", code: "rooms_full" });
-        const room = await BotRoom.create({
-            seed: randomInt(2 ** 31),
-            speed,
-            send: message => {
-                if (ws.readyState === ws.OPEN) send(ws, message);
-            },
-            onDone: () => {
-                if (rooms.get(ws) === room) rooms.delete(ws);
-            }
-        });
+        if (roomCount() >= maxRooms) return send(ws, { type: "error", code: "rooms_full" });
+        const room = await Room.create({ seed: randomInt(2 ** 31), speed, onDone: () => shows.delete(room) });
         // 等烘焙导航网格的时候人可能已经走了，或者又点了一次
-        if (ws.readyState !== ws.OPEN || rooms.has(ws)) return room.stop();
-        rooms.set(ws, room);
+        if (ws.readyState !== ws.OPEN || seats.has(ws)) return room.stop();
+        shows.add(room);
+        const viewer = viewerOf(ws, null, null);
+        seats.set(ws, { room, viewer });
         room.start();
+        room.attach(viewer);
+    }
+
+    // 开一局来玩：你在 0 队，其余是机器人
+    async function create(ws: WebSocket, player: PlayTicket) {
+        leave(ws);
+        if (roomCount() >= maxRooms) return send(ws, { type: "error", code: "rooms_full" });
+        const code = newCode(games);
+        const room = await Room.create({ seed: randomInt(2 ** 31), code, onDone: () => games.delete(code) });
+        if (ws.readyState !== ws.OPEN || seats.has(ws) || games.has(code)) return room.stop();
+        games.set(code, room);
+        room.start();
+        join(ws, player, room, 0);
+    }
+
+    function join(ws: WebSocket, player: PlayTicket, room: Room | undefined, team: TeamId) {
+        if (!room || room.done) return send(ws, { type: "error", code: "room_not_found" });
+        const agent = room.seat(player.userId, player.nickname, team);
+        if (!agent) return send(ws, { type: "error", code: "team_full" });
+        leave(ws);
+        const viewer = viewerOf(ws, room.teamOf(agent), agent);
+        seats.set(ws, { room, viewer });
+        room.attach(viewer);
+    }
+
+    /** 对局里的操作：只对自己指挥的队员有效。 */
+    function act(ws: WebSocket, message: Extract<ClientMessage, { type: "order" | "release" | "buy" }>) {
+        const seat = seats.get(ws);
+        const agent = seat?.viewer.agent;
+        if (!seat || !agent) return;
+        if (message.type === "order") {
+            const error = seat.room.order(agent, { x: message.x, y: message.y, z: message.z });
+            if (error) send(ws, { type: "error", code: error });
+        } else if (message.type === "release") seat.room.release(agent);
+        else seat.room.buy(agent, { weapon: message.weapon, armor: message.armor, kit: message.kit });
     }
 
     function onPlayer(ws: WebSocket, player: PlayTicket) {
@@ -112,9 +176,22 @@ export function createMatchServer({ redis, version, maxRooms = 16 }: MatchOption
             const parsed = isBinary ? null : clientMessage.safeParse(readJson(data));
             if (!parsed?.success) return ws.close(closeCodes.badMessage, "bad message");
             const message = parsed.data;
-            if (message.type === "ping") send(ws, { type: "pong", t: message.t });
-            else if (message.type === "watch") void watch(ws, message.speed ?? 1);
-            else leave(ws);
+            switch (message.type) {
+                case "ping":
+                    return send(ws, { type: "pong", t: message.t });
+                case "watch":
+                    return void watch(ws, message.speed ?? 1);
+                case "create":
+                    return void create(ws, player);
+                case "join":
+                    return join(ws, player, games.get(message.room), message.team);
+                case "order":
+                case "release":
+                case "buy":
+                    return act(ws, message);
+                case "stop":
+                    return leave(ws);
+            }
         });
         ws.on("close", () => leave(ws));
     }
@@ -123,8 +200,10 @@ export function createMatchServer({ redis, version, maxRooms = 16 }: MatchOption
         http,
         close: () =>
             new Promise<void>(resolve => {
-                for (const room of rooms.values()) room.stop();
-                rooms.clear();
+                for (const room of [...games.values(), ...shows]) room.stop();
+                games.clear();
+                shows.clear();
+                seats.clear();
                 for (const ws of wss.clients) ws.close(1001, "server shutting down");
                 wss.close();
                 http.close(() => resolve());

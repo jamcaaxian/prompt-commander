@@ -32,7 +32,8 @@ export type AgentSetup = { id: string; name: string; team: TeamId };
 /** 一名队员在模拟里的全部状态。只有模拟能改，机器人和玩家通过 Intent 表达意图。 */
 export type Agent = {
     readonly id: string;
-    readonly name: string;
+    /** 名字：机器人的代号；玩家接管后换成玩家的代号 */
+    name: string;
     readonly team: TeamId;
     alive: boolean;
     hp: number;

@@ -2,8 +2,11 @@ import { createHash } from "node:crypto";
 import { RedisContainer, type StartedRedisContainer } from "@testcontainers/redis";
 import { Redis } from "ioredis";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { serverMessage } from "@pc/protocol";
 import { WebSocket } from "ws";
 import { closeCodes, createMatchServer, readJson } from "../src/server";
+
+const typeOf = (m: unknown) => serverMessage.safeParse(m).data?.type;
 
 let container: StartedRedisContainer;
 let redis: Redis;
@@ -26,11 +29,11 @@ afterAll(async () => {
     await container.stop();
 });
 
-async function putTicket(ticket: string) {
+async function putTicket(ticket: string, userId = "u1", nickname = "Rook") {
     const hash = createHash("sha256").update(ticket).digest("hex");
     await redis.set(
         `ticket:${hash}`,
-        JSON.stringify({ userId: "u1", nickname: "Rook", avatar: { face: "visor", color: "#ffb547" } }),
+        JSON.stringify({ userId, nickname, avatar: { face: "visor", color: "#ffb547" } }),
         "EX",
         30
     );
@@ -84,6 +87,35 @@ describe("对局服务握手", () => {
         await expect
             .poll(async () => JSON.stringify(await (await fetch(`http://${base}/healthz`)).json()))
             .toContain('"rooms":0');
+    });
+
+    it("开一局拿到房间号；好友凭房间号进另一队，两边都看到新名单；房间号不对就报错", async () => {
+        await putTicket("host", "u1", "Rook");
+        const host = connect("host");
+        await host.next();
+        host.ws.send(JSON.stringify({ type: "create" }));
+        const start = serverMessage.parse(await host.next());
+        if (start.type !== "match-start" || start.room === null) throw new Error("没有收到带房间号的开局消息");
+        expect(start.team).toBe(0);
+        expect(start.room).toMatch(/^[A-HJ-NP-Z2-9]{4}$/);
+
+        await putTicket("friend", "u2", "Kite");
+        const friend = connect("friend");
+        await friend.next();
+        friend.ws.send(JSON.stringify({ type: "join", room: "ZZZZ", team: 1 }));
+        expect(await friend.next()).toEqual({ type: "error", code: "room_not_found" });
+        friend.ws.send(JSON.stringify({ type: "join", room: start.room, team: 1 }));
+        await expect
+            .poll(() => friend.messages.find(m => typeOf(m) === "match-start"))
+            .toMatchObject({ room: start.room, team: 1 });
+        await expect
+            .poll(() => host.messages.find(m => typeOf(m) === "roster"))
+            .toMatchObject({
+                roster: expect.arrayContaining([expect.objectContaining({ name: "Kite", team: 1, human: true })])
+            });
+        host.ws.close();
+        friend.ws.close();
+        await Promise.all([host.closed, friend.closed]);
     });
 
     it("发来看不懂的消息就断开", async () => {

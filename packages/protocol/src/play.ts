@@ -127,26 +127,60 @@ export type MatchSnapshot = z.infer<typeof matchSnapshot>;
 /** 对局服务每秒发几次快照（模拟每秒 30 帧，快照抽 20 帧，中间的事件攒到下一次快照里一起发）。 */
 export const snapshotRate = 20;
 
-export const rosterEntry = z.object({ id: z.string(), name: z.string(), team: teamId });
+/** 名单里的一名队员；human 为 true 的由玩家指挥（名字是玩家的代号）。 */
+export const rosterEntry = z.object({ id: z.string(), name: z.string(), team: teamId, human: z.boolean() });
 export type RosterEntry = z.infer<typeof rosterEntry>;
 
+/** 房间号：4 位大写字母和数字，去掉了容易看错的 0、1、I、O。好友凭它进同一局。 */
+export const roomCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+export const roomCodeSchema = z.string().regex(/^[A-HJ-NP-Z2-9]{4}$/);
+
+/** 你的队员这一刻的指令：要去的点、报点、到了没有，没到时附上沿导航网格的路线（拐点，含起点和终点）。 */
+export const orderView = z.object({
+    ...point,
+    place: z.string().nullable(),
+    arrived: z.boolean(),
+    path: z.array(z.object(point))
+});
+export type OrderView = z.infer<typeof orderView>;
+
+/** 只发给指挥这名队员的玩家：指令、这回合在购买面板上点过没有（没点过到时自动买）、回合开始时手里的枪（换回不花钱、不退钱）。 */
+export const youView = z.object({ order: orderView.nullable(), touched: z.boolean(), carried: weaponIdSchema });
+export type YouView = z.infer<typeof youView>;
+
 /** 对局里的错误码，文案在前端。 */
-export const playErrorCodes = ["rooms_full"] as const;
+export const playErrorCodes = ["rooms_full", "room_not_found", "team_full", "unreachable"] as const;
 export type PlayErrorCode = (typeof playErrorCodes)[number];
 
 export const serverMessage = z.discriminatedUnion("type", [
     z.object({ type: z.literal("welcome"), nickname: z.string(), server: z.string(), version: z.string() }),
     z.object({ type: z.literal("pong"), t: z.number() }),
-    /** 一局开始：地图、种子和双方名单。第 2 步只有观战机器人对打。 */
+    /**
+     * 进了一局：地图、种子、双方名单。玩的时候带上房间号、你指挥的队员和你的队伍；观战机器人对打时这三项是 null，
+     * 快照和事件不按队伍过滤。
+     */
     z.object({
         type: z.literal("match-start"),
         map: z.string(),
         seed: z.int(),
         tickRate: z.int(),
-        roster: z.array(rosterEntry)
+        roster: z.array(rosterEntry),
+        room: roomCodeSchema.nullable(),
+        you: z.string().nullable(),
+        team: teamId.nullable()
     }),
-    /** 这一刻的局面，加上从上一次快照到现在发生的事件。 */
-    z.object({ type: z.literal("snapshot"), snapshot: matchSnapshot, events: z.array(matchEvent) }),
+    /** 名单变了（好友进来接管了一名机器人队员）。 */
+    z.object({ type: z.literal("roster"), roster: z.array(rosterEntry) }),
+    /**
+     * 这一刻的局面，加上从上一次快照到现在发生的事件。玩的时候快照和事件都按你的队伍过滤：
+     * 看不见的敌人不发，敌人开的枪只发看得见开枪的人的，子弹打中谁只发跟本方有关或者看得见的。
+     */
+    z.object({
+        type: z.literal("snapshot"),
+        snapshot: matchSnapshot,
+        events: z.array(matchEvent),
+        you: youView.optional()
+    }),
     z.object({ type: z.literal("error"), code: z.enum(playErrorCodes) })
 ]);
 export type ServerMessage = z.infer<typeof serverMessage>;
@@ -155,7 +189,22 @@ export const clientMessage = z.discriminatedUnion("type", [
     z.object({ type: z.literal("ping"), t: z.number() }),
     /** 开一局机器人对打来看；已经在看的话从头再开一局。speed 是快进倍数。 */
     z.object({ type: z.literal("watch"), speed: z.union([z.literal(1), z.literal(2), z.literal(4)]).optional() }),
-    /** 不看了，对局停下。 */
+    /** 开一局来玩：你在 0 队指挥一名队员，其余 9 名是机器人；好友凭房间号进来接管机器人。 */
+    z.object({ type: z.literal("create") }),
+    /** 凭房间号进好友的对局，接管 team 队的一名机器人队员；断线回来接着指挥原来那名。 */
+    z.object({ type: z.literal("join"), room: roomCodeSchema, team: teamId }),
+    /** 让你的队员去这个点（y 是点的那一层的地面高度）；到了就守在那里，交火时照样躲子弹。 */
+    z.object({ type: z.literal("order"), ...point }),
+    /** 撤销指令，队员回到队伍计划。 */
+    z.object({ type: z.literal("release") }),
+    /** 购买阶段买东西，规则见模拟的 Intent.buy（本回合买的能退）。 */
+    z.object({
+        type: z.literal("buy"),
+        weapon: weaponIdSchema.optional(),
+        armor: z.boolean().optional(),
+        kit: z.boolean().optional()
+    }),
+    /** 不看了、不玩了：观战的对局停下；玩的对局里你的队员交还给机器人。 */
     z.object({ type: z.literal("stop") })
 ]);
 export type ClientMessage = z.infer<typeof clientMessage>;

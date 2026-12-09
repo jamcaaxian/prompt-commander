@@ -23,7 +23,12 @@ export function errorText(error: unknown): string {
     return error instanceof ApiFailure ? text[error.code] : text.internal;
 }
 
-const playText: Record<PlayErrorCode, string> = { rooms_full: "同时开着的对局太多了，请稍后再试" };
+const playText: Record<PlayErrorCode, string> = {
+    rooms_full: "同时开着的对局太多了，请稍后再试",
+    room_not_found: "房间号不存在，或者这一局已经结束",
+    team_full: "这一队已经没有空位",
+    unreachable: "无法到达该位置"
+};
 
 /** 对局服务发来的错误码转成给人看的一句话。 */
 export const playErrorText = (code: PlayErrorCode): string => playText[code];

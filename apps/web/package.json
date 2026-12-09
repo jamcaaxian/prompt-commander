@@ -13,12 +13,14 @@
         "@fontsource-variable/noto-sans-sc": "catalog:",
         "@pc/maps": "workspace:*",
         "@pc/protocol": "workspace:*",
+        "@pc/sim": "workspace:*",
         "@pc/ui": "workspace:*",
         "@tanstack/react-query": "catalog:",
         "@tanstack/react-router": "catalog:",
         "lucide-react": "catalog:",
         "react": "catalog:",
-        "react-dom": "catalog:"
+        "react-dom": "catalog:",
+        "three": "catalog:"
     },
     "devDependencies": {
         "@pc/tsconfig": "workspace:*",
@@ -26,6 +28,7 @@
         "@types/node": "catalog:",
         "@types/react": "catalog:",
         "@types/react-dom": "catalog:",
+        "@types/three": "catalog:",
         "@vitejs/plugin-react": "catalog:",
         "tailwindcss": "catalog:",
         "typescript": "catalog:",

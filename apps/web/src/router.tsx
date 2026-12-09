@@ -1,10 +1,18 @@
 import type { QueryClient } from "@tanstack/react-query";
-import { createRootRouteWithContext, createRoute, createRouter, Outlet, redirect } from "@tanstack/react-router";
+import {
+    createRootRouteWithContext,
+    createRoute,
+    createRouter,
+    lazyRouteComponent,
+    Outlet,
+    redirect
+} from "@tanstack/react-router";
 import { Shell } from "./components/shell";
 import { meQuery } from "./lib/session";
 import { Landing } from "./pages/landing";
 import { Lobby } from "./pages/lobby";
 import { Login } from "./pages/login";
+import { gameSearch } from "./pages/game-search";
 import { Me } from "./pages/me";
 import { Register } from "./pages/register";
 import { Setup } from "./pages/setup";
@@ -36,19 +44,29 @@ const setup = createRoute({
     component: Setup
 });
 
+const requireSignIn = async ({ context }: { context: Context }) => {
+    if (!(await context.queryClient.ensureQueryData(meQuery))) throw redirect({ to: "/login" });
+};
+
 const signedIn = createRoute({
     getParentRoute: () => root,
     id: "signed-in",
-    beforeLoad: async ({ context }) => {
-        if (!(await context.queryClient.ensureQueryData(meQuery))) throw redirect({ to: "/login" });
-    },
+    beforeLoad: requireSignIn,
     component: Shell
 });
 const lobby = createRoute({ getParentRoute: () => signedIn, path: "/lobby", component: Lobby });
 const me = createRoute({ getParentRoute: () => signedIn, path: "/me", component: Me });
 const watch = createRoute({ getParentRoute: () => signedIn, path: "/watch", component: Watch });
+// 对局是全屏画面，不套大厅的外壳；3D 引擎比较大，进对局时才下载
+const game = createRoute({
+    getParentRoute: () => root,
+    path: "/game",
+    beforeLoad: requireSignIn,
+    validateSearch: gameSearch,
+    component: lazyRouteComponent(() => import("./pages/game"), "GamePage")
+});
 
-const routeTree = root.addChildren([landing, login, register, setup, signedIn.addChildren([lobby, me, watch])]);
+const routeTree = root.addChildren([landing, login, register, setup, game, signedIn.addChildren([lobby, me, watch])]);
 
 export const createAppRouter = (queryClient: QueryClient) =>
     createRouter({ routeTree, context: { queryClient }, defaultPreload: "intent" });

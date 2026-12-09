@@ -1,7 +1,7 @@
 import { Button } from "@pc/ui/components/button";
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@pc/ui/components/field";
 import { Input } from "@pc/ui/components/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@pc/ui/components/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@pc/ui/components/select";
 import { Switch } from "@pc/ui/components/switch";
 import { errorText } from "@pc/ui/lib/error-text";
 import {
@@ -93,11 +93,13 @@ function ModelForm({ saved }: { saved: ModelSettingsView }) {
                                 <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
-                                {modelProviders.map(p => (
-                                    <SelectItem key={p} value={p}>
-                                        {providerText[p]}
-                                    </SelectItem>
-                                ))}
+                                <SelectGroup>
+                                    {modelProviders.map(p => (
+                                        <SelectItem key={p} value={p}>
+                                            {providerText[p]}
+                                        </SelectItem>
+                                    ))}
+                                </SelectGroup>
                             </SelectContent>
                         </Select>
                     </Field>

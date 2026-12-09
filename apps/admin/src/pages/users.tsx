@@ -2,7 +2,7 @@ import { AvatarMark } from "@pc/ui/components/avatar-mark";
 import { Badge } from "@pc/ui/components/badge";
 import { Button } from "@pc/ui/components/button";
 import { Input } from "@pc/ui/components/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@pc/ui/components/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@pc/ui/components/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@pc/ui/components/table";
 import { errorText } from "@pc/ui/lib/error-text";
 import { adminUserView, getJson, page as pageOf, roles, sendJson, type Role, type UserStatus } from "@pc/protocol";
@@ -87,11 +87,13 @@ export function Users() {
                                             <SelectValue />
                                         </SelectTrigger>
                                         <SelectContent>
-                                            {roles.map(r => (
-                                                <SelectItem key={r} value={r}>
-                                                    {roleText[r]}
-                                                </SelectItem>
-                                            ))}
+                                            <SelectGroup>
+                                                {roles.map(r => (
+                                                    <SelectItem key={r} value={r}>
+                                                        {roleText[r]}
+                                                    </SelectItem>
+                                                ))}
+                                            </SelectGroup>
                                         </SelectContent>
                                     </Select>
                                 </TableCell>

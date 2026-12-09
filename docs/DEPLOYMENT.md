@@ -69,7 +69,6 @@ wsl -d prompt-commander -- bash /srv/prompt-commander/test/deploy/wsl/env.sh log
 ```
 
 - **`.env` 要备份好**：在各自检出的 `deploy/standalone/.env`；`SECRETS_KEY` 丢了，后台录入过的密钥都要重新录。
-- v2（Node 版，开机任务 `PromptCommander`）也占 8787。正式服换成 v3 之前，先停掉并删除这个任务。
 
 ## 支付和发信
 

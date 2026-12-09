@@ -109,25 +109,29 @@ export class Bots {
         const members = m.agents.filter(a => a.team === team);
         const average = members.reduce((sum, a) => sum + a.money, 0) / members.length;
         const defending = m.sideOf(team) === "defend";
+        const armorPrice = rules.armorPrice[m.sideOf(team)];
+        // 买枪时留出护甲的钱，防守方再留出拆弹器的钱
+        const reserve = armorPrice + (defending ? rules.kitPrice : 0);
         let snipers = members.filter(a => a.weapon === "sniper").length;
         for (const a of members) {
             let money = a.money;
             const wish: NonNullable<Intent["buy"]> = {};
             const strong = a.weapon === "rifle" || a.weapon === "sniper";
             if (!strong) {
-                if (money >= weapons.sniper.price + rules.armorPrice + 500 && snipers === 0 && this.rng.chance(0.3)) {
+                if (money >= weapons.sniper.price + reserve + 500 && snipers === 0 && this.rng.chance(0.3)) {
                     wish.weapon = "sniper";
                     snipers++;
-                } else if (money >= weapons.rifle.price + rules.armorPrice) wish.weapon = "rifle";
-                else if (money >= weapons.smg.price + rules.armorPrice && average >= 2500) wish.weapon = "smg";
+                } else if (money >= weapons.rifle.price + reserve) wish.weapon = "rifle";
+                else if (money >= weapons.smg.price + reserve && average >= 2500) wish.weapon = "smg";
                 if (wish.weapon) money -= weapons[wish.weapon].price;
             }
             // 全队都穷的时候省钱（经济局），只有手枪
             const saving =
                 !strong && !wish.weapon && average < 2500 && m.round !== 1 && m.round !== rules.halfAfter + 1;
-            if (!a.armor && !saving && money >= rules.armorPrice) {
+            // 防守方护甲半价，省钱局也买
+            if (!a.armor && (!saving || defending) && money >= armorPrice) {
                 wish.armor = true;
-                money -= rules.armorPrice;
+                money -= armorPrice;
             }
             if (defending && !a.kit && money >= rules.kitPrice && (wish.weapon || strong)) wish.kit = true;
             intents.set(a.id, { buy: wish });
@@ -426,7 +430,7 @@ export class Bots {
     }
 
     /**
-     * 有没有看得见的敌人刚打出、会擦着自己飞过的子弹（0.12 到 0.8 秒后到）。
+     * 有没有看得见的敌人刚打出、会擦着自己飞过的子弹（0.12 到 1.2 秒后到）。
      * 每颗子弹只判一次要不要躲（概率是自己的身法）；要躲就返回往哪一侧闪（垂直于子弹的方向）。
      */
     private incoming(a: Agent): 1 | -1 | null {
@@ -439,7 +443,7 @@ export class Bots {
                 rz = a.pos.z - b.pos.z;
             const along = rx * b.dx + rz * b.dz;
             const time = along / b.speed;
-            if (time < 0.12 || time > 0.8) continue;
+            if (time < 0.12 || time > 1.2) continue;
             const side = b.dx * rz - b.dz * rx;
             if (Math.abs(side) > 1.2) continue;
             this.judged.add(key);

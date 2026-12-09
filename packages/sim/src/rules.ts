@@ -32,7 +32,11 @@ export const rules = {
         /** 下了包但输了的进攻方，每人额外拿这么多 */
         plantedLoss: 800
     },
-    armorPrice: 1000,
+    /**
+     * 护甲价格按攻守分：防守方半价。TTK 拉长后五人抱团的进攻方能集火，分散站位的防守方吃亏，
+     * 护甲便宜让防守方每回合都穿得起（见 ADR-0007）。
+     */
+    armorPrice: { attack: 1000, defend: 500 },
     kitPrice: 400
 } as const;
 
@@ -94,56 +98,58 @@ export type Weapon = {
 const deg = (d: number) => (d * Math.PI) / 180;
 
 // 视野和射程按画面定：镜头跟着武器拉远拉近，交火的双方基本都在画面里，不会频繁出现画面外击杀。
+// TTK（全打身体、无护甲、从第一枪到倒地）：手枪 4 枪 1.1 秒，冲锋枪 5 枪 0.6 秒，步枪 4 枪 0.75 秒，狙击枪身体一枪倒。
+// 交火留出看清子弹、横移躲枪的时间；爆头只多打一截血，除了狙击枪没有一枪爆头（2026-12-09 试玩反馈）。
 export const weapons: Readonly<Record<WeaponId, Weapon>> = {
     pistol: {
         name: "手枪",
         price: 0,
-        damage: 30,
-        interval: 0.2,
+        damage: 25,
+        interval: 0.38,
         accuracy: 0.75,
         range: 24,
         sight: 26,
         fovHalf: deg(60),
-        bulletSpeed: 65,
-        armorPenetration: 0.5,
+        bulletSpeed: 45,
+        armorPenetration: 0.6,
         speed: 4.5
     },
     smg: {
         name: "冲锋枪",
         price: 1250,
-        damage: 26,
-        interval: 0.085,
+        damage: 20,
+        interval: 0.16,
         accuracy: 0.65,
         range: 22,
         sight: 24,
         fovHalf: deg(65),
-        bulletSpeed: 75,
-        armorPenetration: 0.6,
+        bulletSpeed: 50,
+        armorPenetration: 0.75,
         speed: 4.5
     },
     rifle: {
         name: "步枪",
         price: 2900,
-        damage: 34,
-        interval: 0.1,
+        damage: 25,
+        interval: 0.25,
         accuracy: 0.85,
         range: 30,
         sight: 32,
         fovHalf: deg(55),
-        bulletSpeed: 85,
-        armorPenetration: 0.78,
+        bulletSpeed: 60,
+        armorPenetration: 0.85,
         speed: 4.3
     },
     sniper: {
         name: "狙击枪",
         price: 4750,
         damage: 115,
-        interval: 1.45,
+        interval: 1.5,
         accuracy: 0.95,
         range: 42,
         sight: 44,
         fovHalf: deg(40),
-        bulletSpeed: 50,
+        bulletSpeed: 35,
         armorPenetration: 0.95,
         speed: 4.0
     }
@@ -152,7 +158,7 @@ export const weapons: Readonly<Record<WeaponId, Weapon>> = {
 /** 所有武器里最远的视野（米）。 */
 export const maxSight = Math.max(...Object.values(weapons).map(w => w.sight));
 
-export const headshotMultiplier = 4;
+export const headshotMultiplier = 2;
 
 /**
  * 打站着不动的目标时一枪命中的概率：站定近距离时是武器的命中率，越远越低；跑动中开枪、目标躲在矮掩体后面都更低。

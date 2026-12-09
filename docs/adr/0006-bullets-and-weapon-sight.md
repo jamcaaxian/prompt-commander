@@ -1,6 +1,7 @@
 # 子弹有飞行时间，视野跟着武器走
 
 **状态：** 已采纳，2026-12-08。补充 [ADR-0005](0005-match-simulation-and-sync.md)。
+弹速和机器人躲子弹的时间窗已由 [ADR-0007](0007-longer-ttk-and-defender-armor.md) 更新。
 
 ## 决定
 

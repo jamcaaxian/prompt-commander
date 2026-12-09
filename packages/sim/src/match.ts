@@ -354,8 +354,9 @@ export class Match {
             a.weapon = wish.weapon;
             this.bodies.get(a.id)?.updateParameters({ maxSpeed: weapons[a.weapon].speed });
         }
-        if (wish.armor && !a.armor && rules.armorPrice <= a.money) {
-            a.money -= rules.armorPrice;
+        const armorPrice = rules.armorPrice[this.sideOf(a.team)];
+        if (wish.armor && !a.armor && armorPrice <= a.money) {
+            a.money -= armorPrice;
             a.armor = true;
         }
         if (wish.kit && !a.kit && this.sideOf(a.team) === "defend" && rules.kitPrice <= a.money) {

@@ -63,7 +63,7 @@ services:
             <<: *server-env
             SECRETS_KEY: ${SECRETS_KEY:?}
             PORT: "8787"
-            # Docker Desktop 转发端口时看不到真实客户端地址，局域网里所有人是同一个 IP
+            # Docker 转发端口（docker-proxy、Docker Desktop）时看不到真实客户端地址，局域网里所有人是同一个 IP
             IP_LIMIT_SCALE: "50"
         depends_on:
             migrate:

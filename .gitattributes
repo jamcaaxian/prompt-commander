@@ -1,0 +1,2 @@
+# Shell scripts run inside WSL/Linux even when the checkout is on Windows (Git for Windows turns LF into CRLF by default)
+*.sh text eol=lf

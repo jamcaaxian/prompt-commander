@@ -12,6 +12,9 @@ FROM ${NODE_IMAGE} AS build
 # 依赖从国内的 npm 镜像下载：服务器直连 registry.npmjs.org 很慢。装的仍是锁文件里的版本，由校验和把关。
 # 海外构建（GitHub Actions）传 --build-arg NPM_REGISTRY=https://registry.npmjs.org
 ARG NPM_REGISTRY=https://registry.npmmirror.com
+# devEngines.runtime 的 Node 按锁文件里 nodejs.org 的地址下载，国内几 KB/s：构建时换成镜像地址，下回来的文件仍由
+# 锁文件里的 sha256 校验。海外构建传 --build-arg NODE_MIRROR=https://nodejs.org/download/release/（等于不换）
+ARG NODE_MIRROR=https://npmmirror.com/mirrors/node/
 ENV CI=true \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
     COREPACK_NPM_REGISTRY=${NPM_REGISTRY} \
@@ -37,8 +40,11 @@ COPY packages/protocol/package.json packages/protocol/
 COPY packages/sim/package.json packages/sim/
 COPY packages/tsconfig/package.json packages/tsconfig/
 COPY packages/ui/package.json packages/ui/
+RUN sed -i "s#https://nodejs.org/download/release/#${NODE_MIRROR}#" pnpm-lock.yaml
 RUN --mount=type=cache,id=prompt-commander-pnpm-store,target=/pnpm/store pnpm install --frozen-lockfile
 COPY . .
+# 拷整个仓库时锁文件又变回原样；同样换一次，后面的 pnpm 命令看到的和安装时一致
+RUN sed -i "s#https://nodejs.org/download/release/#${NODE_MIRROR}#" pnpm-lock.yaml
 RUN pnpm --filter api --filter match --filter agent --filter web --filter admin build
 # 每个服务一个只带生产依赖的运行目录；工作区包（@pc/*）已经打进产物
 RUN --mount=type=cache,id=prompt-commander-pnpm-store,target=/pnpm/store \

@@ -7,7 +7,10 @@
 
 1. **地基**：工作区、`pnpm check`、GitHub Actions、Docker 镜像和编排、数据库迁移、账号和登录、管理后台骨架。
     - 过关：同一套镜像在 Windows 局域网主机上跑起来（替换 v2）。gz 测试环境等定了备案域名再部署（2026-12-08 决定先做局域网内测）。
-    - 现状（2026-12-08）：代码完成，整套镜像在 Mac 的 Docker 里跑通；等 Windows 那台电脑装好 Docker Desktop。
+    - 现状（2026-12-08）：代码完成，整套镜像在 Mac 的 Docker 里跑通。
+    - 现状（2026-12-09）：所有者决定局域网的正式服和测试服都放在那台 Windows 上，不在 Mac 上部署试玩。
+      Windows 改用 WSL2 里的 Docker 引擎，开机自启、不用登录（[ADR-0010](adr/0010-windows-lan-host-wsl-docker.md)）；
+      测试服跟 develop（8790），正式服跟 main（8787，v3 发版前仍是 v2）。
 2. **对局核心**：地图几何（`packages/maps`）、导航网格和多层寻路（`packages/nav`）、权威模拟（`packages/sim`，30 次/秒）、
    爆破规则、机器人 AI、网络同步。
     - 过关：固定种子 100 局机器人对打，没有卡死，回合时长和攻守胜率在合理范围。

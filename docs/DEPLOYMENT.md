@@ -19,33 +19,57 @@ docker compose logs api       # 第一次启动：找 /setup?token=…，在站�
   先 `docker compose stop api match`，再
   `gunzip -c backups/<文件>.sql.gz | docker compose exec -T postgres psql -U prompt_commander prompt_commander`，
   然后 `docker compose start api match`。
-- Docker Desktop 转发端口时看不到真实的客户端地址，局域网里所有人都是同一个 IP，所以单机部署把按 IP 的限流放大了 50 倍（`IP_LIMIT_SCALE`）；按邮箱的登录限流不变。
+- Docker 转发端口时（docker-proxy、Docker Desktop）看不到真实的客户端地址，局域网里所有人都是同一个 IP，所以单机部署把按 IP 的限流放大了 50 倍（`IP_LIMIT_SCALE`）；按邮箱的登录限流不变。
 - 不想在本机构建时，在 `.env` 里填 `SERVER_IMAGE` / `WEB_IMAGE`，用打版本标签时推到 GHCR 的镜像（只有 linux/amd64）。
 
-### Windows
+### Windows 局域网主机（正式服和测试服）
 
-先装好 [Docker Desktop](https://www.docker.com/products/docker-desktop/) 并启动它，然后在管理员 PowerShell 里：
+局域网的正式服和测试服跑在同一台 Windows 电脑上（[ADR-0010](adr/0010-windows-lan-host-wsl-docker.md)）：
+WSL2 里一个 Ubuntu 发行版 `prompt-commander`，里面是 Docker 引擎（不用 Docker Desktop），开机自己起来，不需要有人登录。
+
+| 环境             | 分支      | 端口 | 检出（WSL 里）               | 编排项目                |
+| ---------------- | --------- | ---- | ---------------------------- | ----------------------- |
+| `prod`（正式服） | `main`    | 8787 | `/srv/prompt-commander/prod` | `prompt-commander-prod` |
+| `test`（测试服） | `develop` | 8790 | `/srv/prompt-commander/test` | `prompt-commander-test` |
+
+两套环境的数据卷、镜像名、`.env` 和备份都分开。
+
+**第一次准备主机**（管理员 PowerShell）：
+
+1. 装 WSL：`wsl --install --no-distribution`；GitHub 慢就从 [WSL 的发布页](https://github.com/microsoft/WSL/releases)下 MSI 装。
+   开启「虚拟机平台」后要重启一次。
+2. 下载 Ubuntu 24.04 的 WSL 镜像 `ubuntu-24.04.x-wsl-amd64.wsl`（releases.ubuntu.com/noble，或镜像站的
+   `ubuntu-releases/noble/`），用同目录的 `SHA256SUMS` 核对。
+3. 在任意一份仓库检出里运行：
+
+    ```powershell
+    powershell -ExecutionPolicy Bypass -File deploy\windows\setup-host.ps1 -Image C:\wsl-setup\ubuntu-24.04.5-wsl-amd64.wsl
+    ```
+
+    它会导入发行版、装 Docker 引擎（系统包和 Docker 走清华镜像）、把 WSL 换成镜像网络（局域网直接访问 WSL 里发布的端口）、
+    在 Windows 防火墙和 Hyper-V 防火墙里放行 8787 和 8790、注册开机任务 `PromptCommanderWSL`。可以重复运行。
+
+4. 让 OpenSSH 服务开机自动启动（`Set-Service sshd -StartupType Automatic`），远程维护靠它。
+
+**装一套环境**（第一次还没有检出，用 Windows 上那份检出里的脚本）：
 
 ```powershell
-git clone https://github.com/jamcaaxian/prompt-commander.git C:\prompt-commander
-powershell -ExecutionPolicy Bypass -File C:\prompt-commander\deploy\windows\install.ps1 -Branch develop
+wsl -d prompt-commander -- bash /mnt/c/<检出目录>/deploy/wsl/env.sh install test
 ```
 
-脚本会检查 Docker、生成 `.env`、构建并启动、在防火墙里对局域网放行端口，最后打印管理员设置链接。
+脚本检出分支、生成 `.env`（数据库密码和主密钥，只生成一次）、构建并启动，最后打印运行的版本；还没有管理员时打印一次性的设置链接。
 
-v2（Node 版）也用 8787 端口。用默认端口安装会停掉并移除 v2；想让两个版本并存，就换个目录和端口装 v3，v2 照常跑：
+**之后**（`test` 换成 `prod` 就是正式服）：
 
 ```powershell
-git clone https://github.com/jamcaaxian/prompt-commander.git C:\prompt-commander-v3
-powershell -ExecutionPolicy Bypass -File C:\prompt-commander-v3\deploy\windows\install.ps1 -Dir C:\prompt-commander-v3 -Branch develop -Port 8790
+wsl -d prompt-commander -- bash /srv/prompt-commander/test/deploy/wsl/env.sh update test    # 拉最新提交，只重建变了的容器
+wsl -d prompt-commander -- bash /srv/prompt-commander/test/deploy/wsl/env.sh status test
+wsl -d prompt-commander -- bash /srv/prompt-commander/test/deploy/wsl/env.sh restart test
+wsl -d prompt-commander -- bash /srv/prompt-commander/test/deploy/wsl/env.sh logs test api
 ```
 
-之后（并存时都加上 `-Dir C:\prompt-commander-v3`）：
-
-- 更新：`deploy\windows\update.ps1`（拉最新代码、只重建变了的容器，数据不动）
-- 重启：`deploy\windows\restart.ps1`；看状态：`deploy\windows\status.ps1`
-
-Docker Desktop 需要有人登录 Windows 才会启动；在它的设置里勾上「登录时启动」。
+- **`.env` 要备份好**：在各自检出的 `deploy/standalone/.env`；`SECRETS_KEY` 丢了，后台录入过的密钥都要重新录。
+- v2（Node 版，开机任务 `PromptCommander`）也占 8787。正式服换成 v3 之前，先停掉并删除这个任务。
 
 ## 服务器部署（Dokploy）
 

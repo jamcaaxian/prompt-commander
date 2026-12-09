@@ -11,7 +11,7 @@ const schema = z.object({
         .enum(["true", "false"])
         .default("true")
         .transform(v => v === "true"),
-    // 按 IP 限流的倍数。Docker Desktop（Windows/Mac）转发端口时看不到真实客户端地址，局域网里所有人
+    // 按 IP 限流的倍数。Docker 转发端口（docker-proxy、Docker Desktop）时看不到真实客户端地址，局域网里所有人
     // 都是同一个 IP，单机部署把它调大；按邮箱的限流不受影响，账号照样防爆破
     IP_LIMIT_SCALE: z.coerce.number().int().min(1).max(1000).default(1),
     APP_VERSION: z.string().default("dev")

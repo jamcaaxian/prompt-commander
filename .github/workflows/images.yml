@@ -41,7 +41,9 @@ jobs:
                   target: ${{ matrix.target }}
                   platforms: linux/amd64
                   # 在海外的 runner 上，直连官方源比国内镜像快
-                  build-args: NPM_REGISTRY=https://registry.npmjs.org
+                  build-args: |
+                      NPM_REGISTRY=https://registry.npmjs.org
+                      NODE_MIRROR=https://nodejs.org/download/release/
                   push: true
                   tags: ${{ steps.meta.outputs.tags }}
                   labels: ${{ steps.meta.outputs.labels }}

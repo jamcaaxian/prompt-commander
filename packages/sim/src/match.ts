@@ -76,7 +76,10 @@ export type Intent = {
     /** true 开始或继续下包，false 取消 */
     plant?: boolean;
     defuse?: boolean;
-    /** 只在购买阶段有效 */
+    /**
+     * 只在购买阶段有效。换枪时本回合买的那把退钱；armor、kit 为 false 是退掉本回合买的护甲、拆弹器。
+     * 上回合活下来留着的东西不退（换掉的枪这个购买阶段里还能免费换回来）。
+     */
     buy?: { weapon?: WeaponId; armor?: boolean; kit?: boolean };
 };
 
@@ -160,6 +163,8 @@ export class Match {
     /** 被谁打过、第几帧：挨打时视野外也能发现对方 */
     private readonly shotBy = new Map<string, { by: string; tick: number }>();
     private readonly lossStreak: [number, number] = [0, 0];
+    /** 这个购买阶段每人回合开始时手里的枪，和本回合买东西各付了多少钱（退钱用） */
+    private readonly purchases = new Map<string, { carried: WeaponId; weapon: number; armor: number; kit: number }>();
     /** 每个有目标的人最近 2 秒的起点；crowded 记这段时间里有没有人贴到 2 米以内。 */
     private readonly stuckWatch = new Map<string, { tick: number; from: Vec3; strikes: number; crowded: boolean }>();
     private roundStartedLive = 0;
@@ -339,6 +344,8 @@ export class Match {
                 this.bodies.set(a.id, this.mover.add(pos, weapons[a.weapon].speed));
             });
         }
+        this.purchases.clear();
+        for (const a of this.agents) this.purchases.set(a.id, { carried: a.weapon, weapon: 0, armor: 0, kit: 0 });
         const attackers = this.agents.filter(a => a.team === this.attackTeam);
         const carrier = this.rng.pick(attackers);
         carrier.bomb = true;
@@ -348,20 +355,36 @@ export class Match {
 
     private buy(id: string, wish: NonNullable<Intent["buy"]>) {
         const a = this.agent(id);
-        if (!a) return;
-        if (wish.weapon && wish.weapon !== a.weapon && weapons[wish.weapon].price <= a.money) {
-            a.money -= weapons[wish.weapon].price;
-            a.weapon = wish.weapon;
-            this.bodies.get(a.id)?.updateParameters({ maxSpeed: weapons[a.weapon].speed });
+        const paid = this.purchases.get(id);
+        if (!a || !paid) return;
+        if (wish.weapon && wish.weapon !== a.weapon) {
+            // 手里这把是本回合买的就退钱；换回回合开始时那把不花钱
+            const cost = wish.weapon === paid.carried ? 0 : weapons[wish.weapon].price;
+            if (cost <= a.money + paid.weapon) {
+                a.money += paid.weapon - cost;
+                paid.weapon = cost;
+                a.weapon = wish.weapon;
+                this.bodies.get(a.id)?.updateParameters({ maxSpeed: weapons[a.weapon].speed });
+            }
         }
         const armorPrice = rules.armorPrice[this.sideOf(a.team)];
-        if (wish.armor && !a.armor && armorPrice <= a.money) {
+        if (wish.armor === true && !a.armor && armorPrice <= a.money) {
             a.money -= armorPrice;
             a.armor = true;
+            paid.armor = armorPrice;
+        } else if (wish.armor === false && paid.armor > 0) {
+            a.money += paid.armor;
+            a.armor = false;
+            paid.armor = 0;
         }
-        if (wish.kit && !a.kit && this.sideOf(a.team) === "defend" && rules.kitPrice <= a.money) {
+        if (wish.kit === true && !a.kit && this.sideOf(a.team) === "defend" && rules.kitPrice <= a.money) {
             a.money -= rules.kitPrice;
             a.kit = true;
+            paid.kit = rules.kitPrice;
+        } else if (wish.kit === false && paid.kit > 0) {
+            a.money += paid.kit;
+            a.kit = false;
+            paid.kit = 0;
         }
     }
 

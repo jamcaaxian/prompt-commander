@@ -68,6 +68,34 @@ describe("一回合", () => {
         match.destroy();
     });
 
+    it("购买阶段：本回合买的能退，上回合留下来的不退", () => {
+        const match = duel();
+        const me = match.agent("attacker");
+        if (!me) throw new Error("没有 attacker");
+        me.money = 5000;
+        const buy = (wish: NonNullable<Intent["buy"]>) => match.step(new Map([["attacker", { buy: wish }]]));
+        buy({ weapon: "rifle", armor: true });
+        expect([me.weapon, me.armor, me.money]).toEqual(["rifle", true, 5000 - 2900 - 1000]);
+        // 换成冲锋枪：步枪退钱再买；再点一次护甲退掉
+        buy({ weapon: "smg", armor: false });
+        expect([me.weapon, me.armor, me.money]).toEqual(["smg", false, 5000 - 1250]);
+        // 换回手枪：全退
+        buy({ weapon: "pistol" });
+        expect(me.money).toBe(5000);
+
+        // 买把步枪活过这一回合（谁也没动，时间到），下回合它是留下来的
+        buy({ weapon: "rifle" });
+        runUntil(match, () => match.round === 2, rules.buySeconds + rules.roundSeconds + rules.postRoundSeconds + 1);
+        expect(me.weapon).toBe("rifle");
+        const money = me.money;
+        buy({ weapon: "pistol", armor: false });
+        expect([me.weapon, me.money]).toEqual(["pistol", money]);
+        // 换回来不花钱
+        buy({ weapon: "rifle" });
+        expect([me.weapon, me.money]).toEqual(["rifle", money]);
+        match.destroy();
+    });
+
     it("进攻方在 B 点下包，40 秒后爆炸，进攻方赢这一回合", () => {
         const match = duel();
         runUntil(match, () => match.phase === "live", rules.buySeconds + 1);

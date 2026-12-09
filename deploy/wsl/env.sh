@@ -32,15 +32,24 @@ fail() {
     exit 1
 }
 compose() { docker compose -p "$project" -f "$dir/deploy/standalone/docker-compose.yml" "$@"; }
+# 那台电脑连 GitHub 时好时坏：失败了隔几秒再试，最多 4 次
+retry() {
+    local n
+    for n in 1 2 3 4; do
+        "$@" && return 0
+        [ $n -lt 4 ] && sleep $((n * 5))
+    done
+    return 1
+}
 
 checkout() {
     if [ -d "$dir/.git" ]; then
-        git -C "$dir" fetch -q origin "$branch" || fail "git fetch"
+        retry git -C "$dir" fetch -q origin "$branch" || fail "git fetch"
         git -C "$dir" checkout -q "$branch" || fail "git checkout $branch"
         git -C "$dir" merge -q --ff-only "origin/$branch" || fail "git merge --ff-only origin/$branch"
     else
         mkdir -p "$(dirname "$dir")"
-        git clone -q --branch "$branch" "$repo" "$dir" || fail "git clone"
+        retry git clone -q --branch "$branch" "$repo" "$dir" || fail "git clone"
     fi
     echo "Checked out $branch at $(git -C "$dir" rev-parse --short=12 HEAD)"
 }

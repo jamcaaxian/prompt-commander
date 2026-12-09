@@ -4,16 +4,24 @@ import { and, count, desc, eq, ilike, ne, or } from "drizzle-orm";
 import type { z } from "zod";
 import { toUserView, type UserRow } from "./accounts";
 import { audit } from "./audit";
-import type { Meta } from "./deps";
+import { userFlags, type UserFlags } from "./billing/membership";
+import type { Deps, Meta } from "./deps";
 import { AppError } from "./errors";
 
-const toAdminView = (u: UserRow): AdminUserView => ({
-    ...toUserView(u),
+const toAdminView = (u: UserRow, flags: UserFlags): AdminUserView => ({
+    ...toUserView(u, flags),
     status: u.status,
-    lastLoginAt: u.lastLoginAt?.toISOString() ?? null
+    lastLoginAt: u.lastLoginAt?.toISOString() ?? null,
+    membership: flags.membership
 });
 
-export async function listUsers(db: Db, q: string, page: number, size: number): Promise<Page<AdminUserView>> {
+async function adminViews(deps: Deps, rows: UserRow[]) {
+    const flags = await userFlags(deps, rows);
+    return rows.map(u => toAdminView(u, flags.get(u.id)!));
+}
+
+export async function listUsers(deps: Deps, q: string, page: number, size: number): Promise<Page<AdminUserView>> {
+    const { db } = deps;
     const pattern = `%${q.replaceAll(/[\\%_]/g, m => `\\${m}`)}%`;
     const where = q ? or(ilike(users.email, pattern), ilike(users.nickname, pattern)) : undefined;
     const [rows, [total]] = await Promise.all([
@@ -26,17 +34,17 @@ export async function listUsers(db: Db, q: string, page: number, size: number): 
             .offset((page - 1) * size),
         db.select({ n: count() }).from(users).where(where)
     ]);
-    return { items: rows.map(toAdminView), total: total?.n ?? 0 };
+    return { items: await adminViews(deps, rows), total: total?.n ?? 0 };
 }
 
 export async function updateUser(
-    db: Db,
+    deps: Deps,
     actorId: string,
     id: string,
     input: z.infer<typeof adminUpdateUserInput>,
     meta: Meta
 ): Promise<AdminUserView> {
-    return db.transaction(async tx => {
+    const updated = await deps.db.transaction(async tx => {
         const [target] = await tx.select().from(users).where(eq(users.id, id)).for("update");
         if (!target) throw new AppError("not_found");
         const losesAdmin =
@@ -58,8 +66,9 @@ export async function updateUser(
         // 封禁立即生效：踢掉所有登录
         if (input.status === "banned") await tx.delete(sessions).where(eq(sessions.userId, id));
         await audit(tx, { actorId, action: "user.update", target: id, detail: input }, meta);
-        return toAdminView(row!);
+        return row!;
     });
+    return (await adminViews(deps, [updated]))[0]!;
 }
 
 export async function listAuditLogs(db: Db, page: number, size: number): Promise<Page<AuditLogView>> {

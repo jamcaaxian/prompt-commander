@@ -2,21 +2,42 @@ import { createDb, Secrets } from "@pc/db";
 import { Redis } from "ioredis";
 import { sql } from "drizzle-orm";
 import { afterAll, beforeEach, inject } from "vitest";
+import { seedTiers } from "../src/billing/tiers";
+import type { Deps } from "../src/deps";
 import { createApp } from "../src/http/app";
+import type { Mail } from "../src/mail";
 import { issueSetupToken } from "../src/setup";
 
-/** 每个测试前清空数据，返回一个可以直接发请求的 app。 */
+export type FakeHttp = (url: URL, init: RequestInit) => Response | Promise<Response>;
+
+const noHttp: FakeHttp = url => {
+    throw new Error(`测试里没有准备 ${url.toString()} 的回应`);
+};
+
+/** 每个测试前清空数据，返回一个可以直接发请求的 app。外部接口（支付宝、Paddle）和发信都是假的。 */
 export function harness() {
     const { db, pool } = createDb(inject("databaseUrl"), 4);
     const redis = new Redis(inject("redisUrl"));
-    const app = createApp(
-        { db, redis, secrets: new Secrets(Buffer.alloc(32, 7).toString("base64")) },
-        { trustProxy: true, version: "test" }
-    );
+    const mails: Mail[] = [];
+    let fake = noHttp;
+    const deps: Deps = {
+        db,
+        redis,
+        secrets: new Secrets(Buffer.alloc(32, 7).toString("base64")),
+        http: async (input, init) => fake(new URL(input instanceof Request ? input.url : input), init ?? {}),
+        mail: async (_smtp, mail) => {
+            mails.push(mail);
+        }
+    };
+    const app = createApp(deps, { trustProxy: true, version: "test" });
 
     beforeEach(async () => {
-        await db.execute(sql`truncate users, sessions, settings, audit_logs, model_calls restart identity cascade`);
+        await db.execute(
+            sql`truncate users, sessions, settings, audit_logs, model_calls, tiers, tier_prices, memberships, orders, payment_events, llm_match_uses, email_tokens restart identity cascade`
+        );
         await redis.flushdb();
+        await seedTiers(db);
+        mails.length = 0;
     });
     afterAll(async () => {
         await pool.end();
@@ -82,5 +103,18 @@ export function harness() {
         return c;
     };
 
-    return { db, redis, app, client, admin, player };
+    return {
+        db,
+        redis,
+        app,
+        deps,
+        client,
+        admin,
+        player,
+        mails,
+        /** 换掉外部接口的回应 */
+        http: (handler: FakeHttp) => {
+            fake = handler;
+        }
+    };
 }

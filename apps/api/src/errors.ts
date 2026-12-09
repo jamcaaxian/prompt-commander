@@ -14,7 +14,7 @@ export class AppError extends Error {
     }
 }
 
-export const statusOf: Record<ErrorCode, 400 | 401 | 403 | 404 | 409 | 429 | 500> = {
+export const statusOf: Record<ErrorCode, 400 | 401 | 403 | 404 | 409 | 429 | 500 | 502> = {
     bad_request: 400,
     unauthorized: 401,
     invalid_credentials: 401,
@@ -28,6 +28,17 @@ export const statusOf: Record<ErrorCode, 400 | 401 | 403 | 404 | 409 | 429 | 500
     setup_not_needed: 409,
     last_admin: 409,
     rate_limited: 429,
+    token_invalid: 400,
+    email_unverified: 403,
+    member_only: 403,
+    plan_unavailable: 409,
+    channel_disabled: 409,
+    channel_conflict: 409,
+    order_not_pending: 409,
+    order_not_paid: 409,
+    smtp_not_configured: 409,
+    payment_failed: 502,
+    smtp_failed: 502,
     internal: 500
 };
 

@@ -1,4 +1,4 @@
-import { costMicros, modelCalls, readModelSettings, type Db, type Secrets } from "@pc/db";
+import { admitMatch, costMicros, modelCalls, readModelSettings, type Db, type Secrets } from "@pc/db";
 import { z } from "zod";
 import type { ModelConfig } from "./model";
 import type { Store } from "./planner";
@@ -6,7 +6,10 @@ import type { Store } from "./planner";
 /** 模型设置缓存多久（毫秒）：后台改了设置，最多这么久以后生效。 */
 const cacheMs = 5000;
 
-/** 线上用的存储：模型设置读 settings 表（key 解密后只留在内存里），每次调用写一行 model_calls。 */
+/**
+ * 线上用的存储：模型设置读 settings 表（key 解密后只留在内存里），次数按会员权益扣（llm_match_uses），
+ * 每次调用写一行 model_calls。
+ */
 export function dbStore(db: Db, secrets: Secrets): Store {
     let cached: { at: number; config: ModelConfig | null } | null = null;
     return {
@@ -25,6 +28,11 @@ export function dbStore(db: Db, secrets: Secrets): Store {
             }
             cached = { at: now, config };
             return config;
+        },
+        async admit(userId, match) {
+            // 不是账号 id 的（不该出现）一律不放行，免得绕过次数
+            if (!z.uuid().safeParse(userId).success) return "membership_required";
+            return admitMatch(db, userId, match);
         },
         async record(call) {
             await db

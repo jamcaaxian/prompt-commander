@@ -72,6 +72,8 @@ export type CommandContext = z.infer<typeof commandContext>;
 export const planRequest = z.object({
     userId: z.string(),
     room: z.string(),
+    /** 这一局的编号：打字指挥按局扣次数，一局里第一次打字时扣 */
+    match: z.string().min(1).max(64),
     text: z.string().trim().min(1).max(80),
     context: commandContext,
     previous: z.string().max(200).nullable()
@@ -80,7 +82,7 @@ export type PlanRequest = z.infer<typeof planRequest>;
 
 export const planResponse = z.union([
     z.object({ plan: modelPlan }),
-    z.object({ error: z.enum(["model_not_configured", "model_failed"]) })
+    z.object({ error: z.enum(["model_not_configured", "model_failed", "membership_required", "quota_exhausted"]) })
 ]);
 export type PlanResponse = z.infer<typeof planResponse>;
 

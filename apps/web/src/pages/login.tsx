@@ -13,12 +13,17 @@ export function Login() {
             title="登录"
             description="回到你的指挥位。"
             footer={
-                <>
-                    尚无账号？
-                    <Link to="/register" className="text-foreground underline-offset-4 hover:underline">
-                        立即注册
+                <div className="flex justify-between gap-4">
+                    <span>
+                        尚无账号？
+                        <Link to="/register" className="text-foreground underline-offset-4 hover:underline">
+                            立即注册
+                        </Link>
+                    </span>
+                    <Link to="/forgot-password" className="text-foreground underline-offset-4 hover:underline">
+                        忘记密码
                     </Link>
-                </>
+                </div>
             }
         >
             <SimpleForm

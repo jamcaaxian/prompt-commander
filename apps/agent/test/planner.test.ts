@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { createApp } from "../src/app";
 import type { ModelConfig } from "../src/model";
-import { plan, readPlan, type CallRecord, type Store } from "../src/planner";
+import { plan, readPlan, type Admission, type CallRecord, type Store } from "../src/planner";
 
 const context: CommandContext = {
     side: "attack",
@@ -20,7 +20,14 @@ const context: CommandContext = {
     aliases: { 中路: "中庭" },
     current: null
 };
-const request: PlanRequest = { userId: "u1", room: "ABCD", text: "从 A小道摸过去下包", context, previous: null };
+const request: PlanRequest = {
+    userId: "u1",
+    room: "ABCD",
+    match: "m1",
+    text: "从 A小道摸过去下包",
+    context,
+    previous: null
+};
 
 /** 假的大模型：按请求里的指令回不同的东西。 */
 let reply: () => { status: number; body: unknown; delay?: number };
@@ -58,10 +65,18 @@ const completion = (content: string) => ({
     body: { choices: [{ message: { content } }], usage: { prompt_tokens: 900, completion_tokens: 40 } }
 });
 
-function memoryStore(config: ModelConfig | null) {
+function memoryStore(config: ModelConfig | null, admission: Admission = "ok") {
     const calls: CallRecord[] = [];
-    const store: Store = { model: async () => config, record: async call => void calls.push(call) };
-    return { store, calls };
+    const admitted: string[] = [];
+    const store: Store = {
+        model: async () => config,
+        admit: async (userId, match) => {
+            admitted.push(`${userId}/${match}`);
+            return admission;
+        },
+        record: async call => void calls.push(call)
+    };
+    return { store, calls, admitted };
 }
 
 const config = (): ModelConfig => ({
@@ -96,6 +111,23 @@ describe("plan", () => {
         const { store, calls } = memoryStore(null);
         expect(await plan(store, request)).toEqual({ error: "model_not_configured" });
         expect(calls).toHaveLength(0);
+    });
+
+    it("没有会员或今天次数用完：回对应的错误码，不问模型、不记账", async () => {
+        seen = [];
+        for (const admission of ["membership_required", "quota_exhausted"] as const) {
+            const { store, calls, admitted } = memoryStore(config(), admission);
+            expect(await plan(store, request)).toEqual({ error: admission });
+            expect(admitted).toEqual(["u1/m1"]);
+            expect(calls).toHaveLength(0);
+        }
+        expect(seen).toHaveLength(0);
+    });
+
+    it("模型没配置时不扣次数", async () => {
+        const { store, admitted } = memoryStore(null);
+        await plan(store, request);
+        expect(admitted).toHaveLength(0);
     });
 
     it("翻译成计划，带上地名和局面，关掉深度思考，记下 token", async () => {

@@ -1,11 +1,14 @@
 // 对局页（/game）：全屏 3D 画面。开一局新的，或者凭房间号进好友的那一局。
 // 界面的骨架由 React 画一次，之后的更新都在 game/ 里直接改 DOM（每秒几十次，不走 React）。
 import type { TeamId } from "@pc/protocol";
+import { playErrorText } from "@pc/ui/lib/error-text";
+import { useQueryClient } from "@tanstack/react-query";
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
 import { memo, useEffect, useEffectEvent, useState } from "react";
 import "../game/game.css";
 import type { Entry } from "../game/net";
 import { runGame } from "../game/run";
+import { membershipQuery } from "../lib/billing";
 
 const route = getRouteApi("/game");
 
@@ -36,8 +39,22 @@ function Match({ entry, entered, again }: MatchProps) {
     // 回调换了也不重新连：只有换了进局方式才重连（“再来一局”时整个组件换 key 重新挂载）
     const onEntered = useEffectEvent(entered);
     const onAgain = useEffectEvent(again);
+    const queryClient = useQueryClient();
+    // 没有会员的人一进局就把打字框锁上；今天次数用完要等服务端回话才知道（重进同一局不再扣）
+    const typingLock = useEffectEvent(() =>
+        queryClient
+            .fetchQuery(membershipQuery)
+            .then(m => (m.quota.limit === 0 ? playErrorText("membership_required") : null))
+            .catch(() => null)
+    );
     useEffect(
-        () => runGame({ entry, entered: (room, team) => onEntered(room, team), again: () => onAgain() }),
+        () =>
+            runGame({
+                entry,
+                entered: (room, team) => onEntered(room, team),
+                again: () => onAgain(),
+                typingLock: () => typingLock()
+            }),
         [entry]
     );
     return <Skeleton />;

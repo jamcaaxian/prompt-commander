@@ -196,7 +196,9 @@ export const playErrorCodes = [
     "model_not_configured",
     "model_failed",
     "too_fast",
-    "unknown_place"
+    "unknown_place",
+    "membership_required",
+    "quota_exhausted"
 ] as const;
 export type PlayErrorCode = (typeof playErrorCodes)[number];
 

@@ -19,8 +19,15 @@ export type CallRecord = {
     config: ModelConfig;
 };
 
-/** 模型设置从哪来、账记到哪去：线上是数据库，测试里是内存。 */
-export type Store = { model(): Promise<ModelConfig | null>; record(call: CallRecord): Promise<void> };
+/** 打字指挥放不放行：这一局扣过次数，或者今天还有次数（扣 1 次）就放行。 */
+export type Admission = "ok" | "membership_required" | "quota_exhausted";
+
+/** 模型设置从哪来、次数在哪扣、账记到哪去：线上是数据库，测试里是内存。 */
+export type Store = {
+    model(): Promise<ModelConfig | null>;
+    admit(userId: string, match: string): Promise<Admission>;
+    record(call: CallRecord): Promise<void>;
+};
 
 /** 回话太长就截断、步数太多只取前 4 步，比整条作废好。 */
 const lenientPlan = z
@@ -58,6 +65,9 @@ export async function plan(
 ): Promise<PlanResponse> {
     const config = await store.model();
     if (!config) return { error: "model_not_configured" };
+    // 模型没配好时不扣次数；先扣再问模型，模型失败也算用过这一局（一局只扣一次）
+    const admission = await store.admit(request.userId, request.match);
+    if (admission !== "ok") return { error: admission };
     const started = now();
     const result = await chat(config, planMessages(request), modelTimeoutMs);
     const latencyMs = Math.round(now() - started);

@@ -71,6 +71,14 @@ wsl -d prompt-commander -- bash /srv/prompt-commander/test/deploy/wsl/env.sh log
 - **`.env` 要备份好**：在各自检出的 `deploy/standalone/.env`；`SECRETS_KEY` 丢了，后台录入过的密钥都要重新录。
 - v2（Node 版，开机任务 `PromptCommander`）也占 8787。正式服换成 v3 之前，先停掉并删除这个任务。
 
+## 支付和发信
+
+- 支付宝、Paddle、SMTP 都在后台录入（「付款方式」「站点设置」里的发信设置），api 要能连出去：
+  `openapi.alipay.com`（沙箱 `openapi-sandbox.dl.alipaydev.com`）、`api.paddle.com`（沙箱 `sandbox-api.paddle.com`）和 SMTP 服务器。
+- 后台显示的两个通知地址（支付宝异步通知、Paddle Webhook）按打开后台的地址推出来，要在公网能访问才收得到。
+  局域网部署收不到也没关系：api 每 15 秒向支付宝查待付款的单、每 30 秒从 Paddle 拉事件，付款弹窗开着时还会更快地查。
+- 到期提醒邮件里的链接用管理员保存发信设置时所在的网站地址；换了域名，重新保存一次发信设置。
+
 ## 服务器部署（Dokploy）
 
 Dokploy（控制面在 poppin-volcengine-my-ops-1）从 GitHub 检出后，在 poppin-volcengine-gz-app-1 上构建并发布：

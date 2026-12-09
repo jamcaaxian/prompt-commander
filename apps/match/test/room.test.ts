@@ -155,6 +155,7 @@ describe("指挥", () => {
         run(100);
         expect(last()?.you?.thinking).toBe(true);
         expect(requests[0]).toMatchObject({ userId: "u1", room: "ABCD", text: "去 B 点守着", previous: null });
+        expect(requests[0]?.match).toMatch(/^[0-9a-f-]{36}$/);
         expect(requests[0]?.context.places).toContain("B点");
         expect(requests[0]?.context.me.name).toBe("Rook");
         answer({ plan: { say: "收到，去 B 点", steps: [{ do: "go", to: "B点" }, { do: "hold" }] } });

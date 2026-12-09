@@ -18,7 +18,19 @@ const visors: Record<AvatarInput["face"], React.ReactNode> = {
         </>
     ),
     dot: <circle cx="20" cy="20.5" r="4.2" />,
-    bar: <rect x="11" y="15" width="18" height="11" rx="2.5" />
+    bar: <rect x="11" y="15" width="18" height="11" rx="2.5" />,
+    // 以下三种是会员专属
+    crown: <path d="M10 25V16.5l4.6 3.6L20 13.5l5.4 6.6 4.6-3.6V25z" strokeLinejoin="round" />,
+    fang: <path d="M8.5 16.5 20 22.5l11.5-6v4L20 27 8.5 20.5z" />,
+    halo: (
+        <>
+            <path
+                fillRule="evenodd"
+                d="M11.5 8.6a8.5 2.6 0 1 0 17 0a8.5 2.6 0 1 0-17 0ZM13.4 8.6a6.6 1.4 0 1 0 13.2 0a6.6 1.4 0 1 0-13.2 0Z"
+            />
+            <rect x="10" y="18.5" width="20" height="4" rx="2" />
+        </>
+    )
 };
 
 export function AvatarMark({ avatar, className }: { avatar: AvatarInput; className?: string }) {

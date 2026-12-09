@@ -52,6 +52,8 @@ export class CommandBar {
     private readonly actions: CommandActions;
     private shown: TacticId[] = [];
     private drawn = "";
+    /** 不能打字时的原因（没有会员、今天次数用完）；null 表示能打 */
+    private typingLock: string | null = null;
     private readonly off: (() => void)[] = [];
 
     constructor(actions: CommandActions) {
@@ -129,10 +131,18 @@ export class CommandBar {
                 )
                 .join("");
         }
-        this.field.disabled = !s.alive;
+        this.field.disabled = !s.alive || this.typingLock !== null;
         this.field.placeholder =
-            s.alive ? "按 Enter 输入指令，例如：从 A小道静步摸过去下包" : "队员已阵亡，下回合恢复指挥";
+            !s.alive ? "队员已阵亡，下回合恢复指挥" : (
+                (this.typingLock ?? "按 Enter 输入指令，例如：从 A小道静步摸过去下包")
+            );
         this.state.classList.toggle("on", s.thinking);
+    }
+
+    /** 锁住打字框并写上原因；战术按钮、点地面和画路线不受影响。 */
+    lockTyping(reason: string) {
+        this.typingLock = reason;
+        this.field.blur();
     }
 
     dispose() {

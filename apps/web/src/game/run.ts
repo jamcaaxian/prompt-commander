@@ -46,6 +46,8 @@ export type GameOptions = {
     entered: (room: string, team: TeamId) => void;
     /** 整局结束后点“再来一局” */
     again: () => void;
+    /** 进局前问一次能不能打字指挥；不能时给原因（比如没有会员） */
+    typingLock: () => Promise<string | null>;
 };
 
 /** 连上对局、搭好场景、开始画。返回收拾的函数（关连接、停声音、释放显卡资源、解绑事件）。 */
@@ -77,8 +79,12 @@ export function runGame(options: GameOptions): () => void {
 async function boot(options: GameOptions, defer: (fn: () => void) => void, stopped: () => boolean) {
     loadText("连接对局服务…");
     let hud: Hud | null = null;
+    let lockTyping: ((reason: string) => void) | null = null;
     const net = await NetMatch.connect(options.entry, {
-        error: code => hud?.toast(playErrorText(code)),
+        error: code => {
+            hud?.toast(playErrorText(code));
+            if (code === "membership_required" || code === "quota_exhausted") lockTyping?.(playErrorText(code));
+        },
         closed: reason => {
             if (stopped()) return;
             el("offlineText").textContent = reason;
@@ -242,6 +248,8 @@ async function boot(options: GameOptions, defer: (fn: () => void) => void, stopp
             sound.ui();
         }
     });
+    lockTyping = reason => bar.lockTyping(reason);
+    void options.typingLock().then(reason => reason && bar.lockTyping(reason));
     defer(() => bar.dispose());
 
     // —— 事件 ——

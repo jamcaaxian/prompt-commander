@@ -2,6 +2,8 @@ import { serve } from "@hono/node-server";
 import { createDb, Secrets } from "@pc/db";
 import { Redis } from "ioredis";
 import { pruneSessions } from "./accounts";
+import { seedTiers } from "./billing/tiers";
+import { startBillingWorkers } from "./billing/worker";
 import { loadEnv } from "./env";
 import { createApp } from "./http/app";
 import { issueSetupToken } from "./setup";
@@ -9,10 +11,16 @@ import { issueSetupToken } from "./setup";
 const env = loadEnv();
 const { db, pool } = createDb(env.DATABASE_URL);
 const redis = new Redis(env.REDIS_URL, { maxRetriesPerRequest: 3 });
-const app = createApp(
-    { db, redis, secrets: new Secrets(env.SECRETS_KEY) },
-    { trustProxy: env.TRUST_PROXY, version: env.APP_VERSION, ipLimitScale: env.IP_LIMIT_SCALE }
-);
+const deps = { db, redis, secrets: new Secrets(env.SECRETS_KEY) };
+const app = createApp(deps, {
+    trustProxy: env.TRUST_PROXY,
+    version: env.APP_VERSION,
+    ipLimitScale: env.IP_LIMIT_SCALE
+});
+
+// 空库第一次启动：建好默认的「会员」档和价格，之后在后台改
+await seedTiers(db);
+const stopWorkers = startBillingWorkers(deps);
 
 const setupToken = await issueSetupToken(db);
 if (setupToken) {
@@ -30,6 +38,7 @@ const prune = setInterval(() => void pruneSessions(db).catch(() => {}), 3600_000
 
 const shutdown = () => {
     clearInterval(prune);
+    stopWorkers();
     server.close(() => void Promise.all([pool.end(), redis.quit()]).finally(() => process.exit(0)));
 };
 process.on("SIGTERM", shutdown);

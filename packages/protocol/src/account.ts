@@ -1,7 +1,9 @@
 import { z } from "zod";
+import { adminMembershipView } from "./billing";
 
-// 头像是预设的面具图案加队伍外的个人色，全部由代码绘制，不存图片。
-export const avatarFaces = ["visor", "slit", "twin", "cross", "dot", "bar"] as const;
+// 头像是预设的面具图案加队伍外的个人色，全部由代码绘制，不存图片。后三种面罩只有会员能选。
+export const avatarFaces = ["visor", "slit", "twin", "cross", "dot", "bar", "crown", "fang", "halo"] as const;
+export const memberAvatarFaces: readonly (typeof avatarFaces)[number][] = ["crown", "fang", "halo"];
 export const avatarColors = ["#e8eef5", "#8fd3ff", "#ffb547", "#7ef0c1", "#c8a6ff", "#ff7a7a"] as const;
 
 export const avatarSchema = z.object({ face: z.enum(avatarFaces), color: z.enum(avatarColors) });
@@ -22,6 +24,9 @@ export const registerInput = z.object({ email: emailSchema, password: passwordSc
 export const loginInput = z.object({ email: emailSchema, password: z.string().min(1).max(128) });
 export const setupInput = registerInput.extend({ token: z.string().min(1).max(200) });
 export const updateProfileInput = z.object({ nickname: nicknameSchema.optional(), avatar: avatarSchema.optional() });
+export const forgotPasswordInput = z.object({ email: emailSchema });
+export const resetPasswordInput = z.object({ token: z.string().min(1).max(200), password: passwordSchema });
+export const verifyEmailInput = z.object({ token: z.string().min(1).max(200) });
 
 export const roles = ["player", "operator", "admin"] as const;
 export type Role = (typeof roles)[number];
@@ -33,6 +38,10 @@ export const userView = z.object({
     nickname: z.string(),
     avatar: avatarSchema,
     role: z.enum(roles),
+    /** 后台没配发信时不要求验证，这里也是 true */
+    emailVerified: z.boolean(),
+    /** 有会员标识权益：名字旁显示会员标识 */
+    badge: z.boolean(),
     createdAt: z.string()
 });
 export type UserView = z.infer<typeof userView>;
@@ -59,7 +68,11 @@ export const defaultSiteSettings: SiteSettings = { name: "Prompt Commander", icp
 export const userStatuses = ["active", "banned"] as const;
 export type UserStatus = (typeof userStatuses)[number];
 
-export const adminUserView = userView.extend({ status: z.enum(userStatuses), lastLoginAt: z.string().nullable() });
+export const adminUserView = userView.extend({
+    status: z.enum(userStatuses),
+    lastLoginAt: z.string().nullable(),
+    membership: adminMembershipView.nullable()
+});
 export type AdminUserView = z.infer<typeof adminUserView>;
 
 export const adminUpdateUserInput = z.object({

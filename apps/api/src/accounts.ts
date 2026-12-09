@@ -1,7 +1,8 @@
-import { sessions, users, type Db } from "@pc/db";
+import { entitlementsOf, sessions, users, type Db } from "@pc/db";
 import {
     avatarColors,
     avatarFaces,
+    memberAvatarFaces,
     type AvatarInput,
     type SessionView,
     type UserView,
@@ -11,6 +12,7 @@ import {
 } from "@pc/protocol";
 import { and, desc, eq, gt, lt, ne } from "drizzle-orm";
 import type { z } from "zod";
+import { userFlags, type UserFlags } from "./billing/membership";
 import type { Deps, Meta } from "./deps";
 import { AppError, uniqueViolation } from "./errors";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "./password";
@@ -23,21 +25,29 @@ export const sessionTtlMs = 30 * 24 * 3600 * 1000;
 // 会话的「最近活跃」最多每 5 分钟写一次，免得每个请求都写库
 const touchEveryMs = 5 * 60 * 1000;
 
-export function toUserView(u: UserRow): UserView {
+export function toUserView(u: UserRow, flags: Pick<UserFlags, "emailVerified" | "badge">): UserView {
     return {
         id: u.id,
         email: u.email,
         nickname: u.nickname,
         avatar: u.avatar,
         role: u.role,
+        emailVerified: flags.emailVerified,
+        badge: flags.badge,
         createdAt: u.createdAt.toISOString()
     };
 }
 
+/** 接口返回给本人的账号信息：带上邮箱验证和会员标识。 */
+export async function userView(deps: Deps, u: UserRow): Promise<UserView> {
+    return toUserView(u, (await userFlags(deps, [u])).get(u.id)!);
+}
+
 const pick = <T>(xs: readonly T[]) => xs[Math.floor(Math.random() * xs.length)]!;
 
+/** 新账号随机给一个头像：不含会员专属的面罩。 */
 export function randomAvatar(): AvatarInput {
-    return { face: pick(avatarFaces), color: pick(avatarColors) };
+    return { face: pick(avatarFaces.filter(f => !memberAvatarFaces.includes(f))), color: pick(avatarColors) };
 }
 
 /** 新建账号。管理员初始化（setup.ts）也走这里，只是角色不同、跳过注册开关。 */
@@ -151,6 +161,14 @@ export async function revokeOtherSessions(db: Db, userId: string, currentId: str
 }
 
 export async function updateProfile(db: Db, userId: string, input: z.infer<typeof updateProfileInput>) {
+    // 会员专属头像：选新的时要有这项权益；会员到期后已经用着的不收回
+    if (input.avatar && memberAvatarFaces.includes(input.avatar.face)) {
+        const [current] = await db.select({ avatar: users.avatar }).from(users).where(eq(users.id, userId));
+        const unchanged = current?.avatar.face === input.avatar.face;
+        if (!unchanged && !(await entitlementsOf(db, userId)).entitlements.memberAvatars) {
+            throw new AppError("member_only");
+        }
+    }
     try {
         const [row] = await db
             .update(users)

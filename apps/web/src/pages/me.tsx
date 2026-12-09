@@ -4,11 +4,13 @@ import { Button } from "@pc/ui/components/button";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@pc/ui/components/card";
 import { Field, FieldLabel } from "@pc/ui/components/field";
 import { Input } from "@pc/ui/components/input";
+import { MemberBadge } from "@pc/ui/components/member-badge";
 import { errorText } from "@pc/ui/lib/error-text";
 import { cn } from "@pc/ui/lib/utils";
 import {
     avatarColors,
     avatarFaces,
+    memberAvatarFaces,
     getJson,
     sendJson,
     sendOnly,
@@ -17,7 +19,10 @@ import {
     type AvatarInput
 } from "@pc/protocol";
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
+import { Lock } from "lucide-react";
 import { useState } from "react";
+import { membershipQuery } from "../lib/billing";
 import { meQuery } from "../lib/session";
 
 export function Me() {
@@ -28,6 +33,7 @@ export function Me() {
                 <h1 className="mt-1 text-3xl font-semibold tracking-tight">你的指挥官档案</h1>
             </div>
             <Profile />
+            <Email />
             <Sessions />
         </div>
     );
@@ -35,6 +41,8 @@ export function Me() {
 
 function Profile() {
     const { data: me } = useSuspenseQuery(meQuery);
+    const membership = useQuery(membershipQuery);
+    const memberAvatars = membership.data?.entitlements.memberAvatars ?? false;
     const queryClient = useQueryClient();
     const [nickname, setNickname] = useState(me!.nickname);
     const [avatar, setAvatar] = useState<AvatarInput>(me!.avatar);
@@ -47,7 +55,10 @@ function Profile() {
     return (
         <Card>
             <CardHeader>
-                <CardTitle>代号和头像</CardTitle>
+                <CardTitle className="flex items-center gap-2">
+                    代号和头像
+                    {me!.badge && <MemberBadge />}
+                </CardTitle>
                 <CardDescription>队友和对手在对局里看到的就是这些。</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-8 md:grid-cols-[auto_1fr]">
@@ -64,22 +75,45 @@ function Profile() {
                     </Field>
                     <div className="grid gap-3">
                         <p className="text-sm font-medium">面罩</p>
-                        <div className="flex flex-wrap gap-2">
-                            {avatarFaces.map(face => (
-                                <button
-                                    key={face}
-                                    type="button"
-                                    aria-label={face}
-                                    aria-pressed={avatar.face === face}
-                                    onClick={() => setAvatar(a => ({ ...a, face }))}
-                                    className={cn(
-                                        "rounded-full ring-2 ring-transparent transition-shadow",
-                                        avatar.face === face && "ring-foreground/70"
-                                    )}
+                        <div className="flex flex-wrap items-center gap-2">
+                            {avatarFaces.map(face => {
+                                const locked = memberAvatarFaces.includes(face) && !memberAvatars;
+                                return (
+                                    <button
+                                        key={face}
+                                        type="button"
+                                        aria-label={face}
+                                        aria-pressed={avatar.face === face}
+                                        disabled={locked}
+                                        title={locked ? "会员专属" : undefined}
+                                        onClick={() => setAvatar(a => ({ ...a, face }))}
+                                        className={cn(
+                                            "relative rounded-full ring-2 ring-transparent transition-shadow disabled:cursor-not-allowed",
+                                            avatar.face === face && "ring-foreground/70",
+                                            memberAvatarFaces.includes(face) && "ring-amber-200/25",
+                                            memberAvatarFaces.includes(face)
+                                                && avatar.face === face
+                                                && "ring-amber-200/80"
+                                        )}
+                                    >
+                                        <AvatarMark
+                                            avatar={{ ...avatar, face }}
+                                            className={cn("size-11", locked && "opacity-40")}
+                                        />
+                                        {locked && (
+                                            <Lock className="absolute -right-0.5 -bottom-0.5 size-4 rounded-full bg-card p-0.5 text-amber-200" />
+                                        )}
+                                    </button>
+                                );
+                            })}
+                            {!memberAvatars && (
+                                <Link
+                                    to="/membership"
+                                    className="ml-1 text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
                                 >
-                                    <AvatarMark avatar={{ ...avatar, face }} className="size-11" />
-                                </button>
-                            ))}
+                                    带锁的是会员专属
+                                </Link>
+                            )}
                         </div>
                         <p className="mt-2 text-sm font-medium">颜色</p>
                         <div className="flex flex-wrap gap-2.5">
@@ -107,6 +141,34 @@ function Profile() {
                         {save.isSuccess && !dirty && <span className="text-sm text-muted-foreground">已保存</span>}
                     </div>
                 </div>
+            </CardContent>
+        </Card>
+    );
+}
+
+/** 邮箱和验证状态。没配发信时服务端直接当已验证。 */
+function Email() {
+    const { data: me } = useSuspenseQuery(meQuery);
+    const send = useMutation({ mutationFn: () => sendOnly("POST", "/me/verify-email") });
+    return (
+        <Card>
+            <CardHeader>
+                <CardTitle>邮箱</CardTitle>
+                <CardDescription>用来登录、找回密码，接收会员到期提醒和收据。</CardDescription>
+            </CardHeader>
+            <CardContent className="flex flex-wrap items-center gap-3">
+                <span className="text-sm">{me!.email}</span>
+                {me!.emailVerified ?
+                    <Badge variant="secondary">已验证</Badge>
+                :   <>
+                        <Badge variant="outline">未验证</Badge>
+                        <Button variant="outline" size="sm" disabled={send.isPending} onClick={() => send.mutate()}>
+                            发送验证邮件
+                        </Button>
+                        {send.isSuccess && <span className="text-sm text-muted-foreground">已发送，请查收</span>}
+                        {send.isError && <span className="text-sm text-destructive">{errorText(send.error)}</span>}
+                    </>
+                }
             </CardContent>
         </Card>
     );

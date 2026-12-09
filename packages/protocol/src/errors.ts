@@ -15,6 +15,17 @@ export const errorCodes = [
     "setup_not_needed",
     "setup_token_invalid",
     "last_admin",
+    "token_invalid",
+    "email_unverified",
+    "member_only",
+    "plan_unavailable",
+    "channel_disabled",
+    "channel_conflict",
+    "order_not_pending",
+    "order_not_paid",
+    "payment_failed",
+    "smtp_not_configured",
+    "smtp_failed",
     "internal"
 ] as const;
 

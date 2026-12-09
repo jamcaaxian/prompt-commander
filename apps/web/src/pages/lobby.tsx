@@ -4,11 +4,12 @@ import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle }
 import { Input } from "@pc/ui/components/input";
 import { cn } from "@pc/ui/lib/utils";
 import { roomCodeSchema, type TeamId } from "@pc/protocol";
-import { useSuspenseQuery } from "@tanstack/react-query";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState, type FormEvent } from "react";
 import { meQuery } from "../lib/session";
 import { useMatchLink } from "../lib/play";
+import { membershipQuery } from "../lib/billing";
 
 export function Lobby() {
     const { data: me } = useSuspenseQuery(meQuery);
@@ -31,8 +32,9 @@ export function Lobby() {
                     <CardContent className="mt-auto flex flex-col items-start gap-5">
                         <p className="text-sm text-muted-foreground">
                             你指挥一名队员，其余 9
-                            名是机器人；把房间号发给好友，好友加入后接管一名机器人。指挥栏和智能体在下一步接入。
+                            名是机器人；把房间号发给好友，好友加入后接管一名机器人。用战术按钮、点地面、画路线指挥，会员还能直接打字。
                         </p>
+                        <TypingQuota />
                         <div className="flex flex-wrap gap-2">
                             <Button render={<Link to="/game" />} nativeButton={false}>
                                 开一局
@@ -48,6 +50,26 @@ export function Lobby() {
                 <MatchServerCard key={attempt} onRetry={() => setAttempt(n => n + 1)} />
             </div>
         </div>
+    );
+}
+
+/** 今天还能打字指挥几局；没有会员时引导去开通。 */
+function TypingQuota() {
+    const membership = useQuery(membershipQuery);
+    const m = membership.data;
+    if (!m) return null;
+    if (m.quota.limit === 0) {
+        return (
+            <Link to="/membership" className="text-sm text-amber-200 underline-offset-4 hover:underline">
+                开通会员，打字指挥队员
+            </Link>
+        );
+    }
+    const left = Math.max(0, m.quota.limit - m.quota.used);
+    return (
+        <p className="text-sm text-muted-foreground">
+            今天还能打字指挥 <span className="text-foreground tabular">{left}</span> 局
+        </p>
     );
 }
 

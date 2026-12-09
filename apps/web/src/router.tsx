@@ -14,6 +14,8 @@ import { Lobby } from "./pages/lobby";
 import { Login } from "./pages/login";
 import { gameSearch } from "./pages/game-search";
 import { Me } from "./pages/me";
+import { Membership } from "./pages/membership";
+import { ForgotPassword, ResetPassword, VerifyEmail } from "./pages/password";
 import { Register } from "./pages/register";
 import { Setup } from "./pages/setup";
 import { Watch } from "./pages/watch";
@@ -44,6 +46,29 @@ const setup = createRoute({
     component: Setup
 });
 
+const tokenSearch = (search: Record<string, unknown>) => ({
+    token: typeof search.token === "string" ? search.token : ""
+});
+const forgotPassword = createRoute({
+    getParentRoute: () => root,
+    path: "/forgot-password",
+    beforeLoad: guestOnly,
+    component: ForgotPassword
+});
+const resetPassword = createRoute({
+    getParentRoute: () => root,
+    path: "/reset-password",
+    validateSearch: tokenSearch,
+    component: ResetPassword
+});
+// 验证链接登没登录都能点：服务端按令牌认人
+const verifyEmail = createRoute({
+    getParentRoute: () => root,
+    path: "/verify-email",
+    validateSearch: tokenSearch,
+    component: VerifyEmail
+});
+
 const requireSignIn = async ({ context }: { context: Context }) => {
     if (!(await context.queryClient.ensureQueryData(meQuery))) throw redirect({ to: "/login" });
 };
@@ -57,6 +82,7 @@ const signedIn = createRoute({
 const lobby = createRoute({ getParentRoute: () => signedIn, path: "/lobby", component: Lobby });
 const me = createRoute({ getParentRoute: () => signedIn, path: "/me", component: Me });
 const watch = createRoute({ getParentRoute: () => signedIn, path: "/watch", component: Watch });
+const membership = createRoute({ getParentRoute: () => signedIn, path: "/membership", component: Membership });
 // 对局是全屏画面，不套大厅的外壳；3D 引擎比较大，进对局时才下载
 const game = createRoute({
     getParentRoute: () => root,
@@ -66,7 +92,17 @@ const game = createRoute({
     component: lazyRouteComponent(() => import("./pages/game"), "GamePage")
 });
 
-const routeTree = root.addChildren([landing, login, register, setup, game, signedIn.addChildren([lobby, me, watch])]);
+export const routeTree = root.addChildren([
+    landing,
+    login,
+    register,
+    setup,
+    forgotPassword,
+    resetPassword,
+    verifyEmail,
+    game,
+    signedIn.addChildren([lobby, me, watch, membership])
+]);
 
 export const createAppRouter = (queryClient: QueryClient) =>
     createRouter({ routeTree, context: { queryClient }, defaultPreload: "intent" });

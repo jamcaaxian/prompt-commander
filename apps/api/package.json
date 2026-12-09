@@ -16,6 +16,7 @@
         "drizzle-orm": "catalog:",
         "hono": "catalog:",
         "ioredis": "catalog:",
+        "nodemailer": "catalog:",
         "pg": "catalog:",
         "zod": "catalog:"
     },

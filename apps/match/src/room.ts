@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
     Bots,
     botRoster,
@@ -65,6 +66,8 @@ export const idleSeconds = 60;
 export class Room {
     readonly seed: number;
     readonly code: string | null;
+    /** 这一局的编号：房间号会被以后的房间重用，打字指挥按它扣次数 */
+    readonly id = randomUUID();
     private readonly match: Match;
     private readonly bots: Bots;
     private readonly players: Players;
@@ -254,7 +257,7 @@ export class Room {
         t.thinking = true;
         let answer: PlanResponse;
         try {
-            answer = await this.planner({ userId, room: this.code, text, context, previous });
+            answer = await this.planner({ userId, room: this.code, match: this.id, text, context, previous });
         } catch {
             answer = { error: "model_failed" };
         } finally {

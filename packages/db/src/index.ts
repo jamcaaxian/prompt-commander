@@ -21,3 +21,4 @@ export async function migrate(db: Db, folder: string) {
 }
 export { Secrets } from "./secrets";
 export * from "./model";
+export * from "./membership";

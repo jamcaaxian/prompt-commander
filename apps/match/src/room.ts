@@ -264,6 +264,8 @@ export class Room {
         if (t.serial !== serial || this.match.round !== round || this.finished) return null;
         if ("error" in answer) return answer.error;
         const steps = resolvePlan(this.match, this.places, agent, answer.plan);
+        // 大模型给了步骤，却一步也对不上地图（地名不认识、队友名字不对）：别让队员嘴上答应、人却不动
+        if (steps.length === 0 && answer.plan.steps.length > 0) return "unknown_place";
         if (steps.length > 0) this.players.follow(agent, { say: answer.plan.say, steps, source: "text", text });
         this.emit(this.teamOf(agent), { type: "said", agent, text: answer.plan.say });
         return null;

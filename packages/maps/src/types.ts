@@ -85,4 +85,6 @@ export type GameMap = {
     spots: readonly Spot[];
     routes: readonly Route[];
     holds: readonly Hold[];
+    /** 别名：玩家常说、但地图上没有单独标出来的叫法（「中路」），指向一个已有的地名。 */
+    aliases: Readonly<Record<string, string>>;
 };

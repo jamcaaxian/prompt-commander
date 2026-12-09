@@ -34,6 +34,10 @@ describe("地名", () => {
         expect(places.find("A")?.name).toBe("A点");
         expect(places.find("去管廊那边")?.name).toBe("管廊");
         expect(places.find("火星")).toBeNull();
+        // 别名：玩家常说的叫法指向已有的地点，但不列进给大模型的地名表
+        expect(places.find("中路")?.name).toBe("中庭");
+        expect(places.find("去中路看看有没有人")?.name).toBe("中庭");
+        expect(places.names()).not.toContain("中路");
         const a = places.find("管廊");
         expect(a && places.callout(a.pos)).toBe("管廊");
     });

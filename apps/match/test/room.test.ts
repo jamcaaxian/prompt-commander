@@ -183,6 +183,23 @@ describe("指挥", () => {
         bare.r.stop();
     });
 
+    it("步骤一步也对不上地图时回 unknown_place，队员不回话也不换计划；别名（中路）能对上", async () => {
+        let to = "火星";
+        const { r, agent, mine, run, last, now } = await playing(async () => ({
+            plan: { say: "好，这就去", steps: [{ do: "go", to }] }
+        }));
+        const before = last()?.you?.plan ?? null;
+        expect(await r.say(agent, "u1", "去火星看看", now())).toBe("unknown_place");
+        run(100);
+        expect(last()?.you?.plan ?? null).toEqual(before);
+        expect(eventsOf(mine.messages).some(e => e.type === "said")).toBe(false);
+        to = "中路";
+        expect(await r.say(agent, "u1", "去中路看看", now() + 2000)).toBeNull();
+        run(100);
+        expect(last()?.you?.plan?.steps).toEqual(["前往 中庭"]);
+        r.stop();
+    });
+
     it("战术按钮不经过大模型；标点全队看得见、对方看不见；画的路线一段一段走", async () => {
         const { r, agent, mine, theirs, run, last } = await playing();
         r.tactic(agent, "go-a");

@@ -43,6 +43,11 @@ export function validateMap(grid: Grid): string[] {
         }
     }
     for (const hold of map.holds) check(`站位 ${hold.id}`, hold.level, hold.at);
+    const placeNames = new Set([...areaNames, ...map.spots.map(s => s.name)]);
+    for (const [alias, name] of Object.entries(map.aliases)) {
+        if (!placeNames.has(name)) problems.push(`别名 ${alias} 指向不存在的地名 ${name}`);
+        if (placeNames.has(alias)) problems.push(`别名 ${alias} 和已有的地名重名`);
+    }
     for (const side of ["attack", "defend"] as const) {
         const spawn = map.spawns.find(s => s.side === side);
         if (!spawn) problems.push(`缺少 ${side} 出生点`);

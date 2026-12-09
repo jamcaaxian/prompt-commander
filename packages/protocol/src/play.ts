@@ -195,7 +195,8 @@ export const playErrorCodes = [
     "unreachable",
     "model_not_configured",
     "model_failed",
-    "too_fast"
+    "too_fast",
+    "unknown_place"
 ] as const;
 export type PlayErrorCode = (typeof playErrorCodes)[number];
 

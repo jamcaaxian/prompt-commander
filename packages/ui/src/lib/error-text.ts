@@ -30,7 +30,8 @@ const playText: Record<PlayErrorCode, string> = {
     unreachable: "无法到达该位置",
     model_not_configured: "尚未配置大模型，打字指令暂不可用，请用战术按钮或点地面指挥",
     model_failed: "队员没听清，请再说一次",
-    too_fast: "指令太快了，请稍等片刻"
+    too_fast: "指令太快了，请稍等片刻",
+    unknown_place: "队员不知道那是哪里，请换一个地名"
 };
 
 /** 对局服务发来的错误码转成给人看的一句话。 */

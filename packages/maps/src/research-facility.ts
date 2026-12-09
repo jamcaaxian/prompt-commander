@@ -203,5 +203,7 @@ export const researchFacility: GameMap = {
         { id: "b-short", name: "守 B小道", site: "B", level: underground, at: [74, 30], watch: [77, 44] },
         { id: "b-tunnel", name: "守 B通道", site: "B", level: underground, at: [93, 30], watch: [90, 52] },
         { id: "b-site", name: "守 B点", site: "B", level: underground, at: [80, 14], watch: [86, 36] }
-    ]
+    ],
+    // 12-09 真实模型实测：「去中路看看」里的「中路」不是地名，队员回了「好」却没动
+    aliases: { 中路: "中庭", 中间: "中庭", A包点: "A点", B包点: "B点" }
 };

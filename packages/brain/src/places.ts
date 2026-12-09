@@ -32,6 +32,11 @@ export class Places {
             const named = this.byName.get(normalize(`${site.id}点`)) ?? this.byName.get(normalize(site.name));
             if (named) this.byName.set(site.id, named);
         }
+        // 别名指向已有的地点，计划里显示的仍是正式地名；不列进给大模型的地名表
+        for (const [alias, name] of Object.entries(this.map.aliases)) {
+            const named = this.byName.get(normalize(name));
+            if (named && !this.byName.has(normalize(alias))) this.byName.set(normalize(alias), named);
+        }
     }
 
     /** 所有能用的地名（给大模型看的）。 */
